@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.29.0 — unreleased
+
+- **Onion services work again with a country group blocked for every
+  relay.** With Preferences → Tor → "Also as entry and middle relays" on, most
+  onion services could not be reached: Tor was told to refuse those countries'
+  relays for onion services too, and a service picks its own relays. Measured
+  with the Fourteen Eyes blocked: 1 of 5 onion services reachable before, 4 of
+  5 now. Websites still never go through the blocked countries. Needs
+  kiwi-plugin-tor 0.6.0; a Tor exit follows it at its next start.
+- **New switch: "Also for onion services"**, under it, off by default
+  (`kiwi-proxy prefs --tor-never-strict on`). On brings the old behaviour
+  back: no relay in those countries, and most onion services fail.
+
 ## 0.28.0
 
 - **A notice under the header when the snapshot folder holds newer copies**

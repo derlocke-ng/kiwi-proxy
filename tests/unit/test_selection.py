@@ -235,6 +235,14 @@ def test_the_group_for_every_relay_is_its_own_choice():
     everywhere = selection.of(tor_endpoint())
     assert set(everywhere.never_anywhere) == set(selection.FIVE)
     assert everywhere.key() != exit_only.key()  # a Tor of its own
+    # not strict by itself: onion services need relays the service chose
+    assert everywhere.never_strict is False
+    prefs.save(prefs.Prefs(tor_never_group="five", tor_never_all=True, tor_never_strict=True))
+    strict = selection.of(tor_endpoint())
+    assert strict.never_strict is True and strict.key() != everywhere.key()
+    # strict means nothing without the group for every relay
+    prefs.save(prefs.Prefs(tor_never_group="five", tor_never_strict=True))
+    assert selection.of(tor_endpoint()).never_strict is False
 
 
 def test_a_tor_browser_exit_gets_its_own_tor_and_a_control_password():
