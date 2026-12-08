@@ -92,6 +92,20 @@ class TorPage(Adw.PreferencesPage):
         )
         self.all_row.connect("notify::active", self._on_all)
         self.group.add(self.all_row)
+        self.strict_row = Adw.SwitchRow(
+            title="Also for onion services",
+            active=prefs.load().tor_never_strict,
+            sensitive=prefs.load().tor_never_all,
+        )
+        explain(
+            self.strict_row,
+            "Off: Tor may still use a relay in these countries to reach an onion service, "
+            "because the service chose those relays. On: never, and most onion services "
+            "cannot be reached. Websites are not affected either way.",
+            app="kiwi-proxy",
+        )
+        self.strict_row.connect("notify::active", self._on_strict)
+        self.group.add(self.strict_row)
         self._show({})
         worker.run(lambda: _counts_and_nodes()[0], self._show, lambda _e: None)
 
@@ -119,6 +133,12 @@ class TorPage(Adw.PreferencesPage):
     def _on_all(self, row, _param) -> None:
         p = prefs.load()
         p.tor_never_all = row.get_active()
+        prefs.save(p)
+        self.strict_row.set_sensitive(row.get_active())
+
+    def _on_strict(self, row, _param) -> None:
+        p = prefs.load()
+        p.tor_never_strict = row.get_active()
         prefs.save(p)
 
     def _on_toggled(self, check, key: str) -> None:

@@ -86,7 +86,10 @@ kiwi-proxy nyx tor-nordic
 - `kiwi-proxy prefs --tor-never five|nine|fourteen|none` keeps every Tor exit
   out of the Five, Nine or Fourteen Eyes countries. With
   `--tor-never-all on`, no relay of a circuit is in those countries, not only
-  the exit relay. This leaves fewer relays to choose from.
+  the exit relay. This leaves fewer relays to choose from. Tor may still use
+  such a relay to reach an onion service, because the service chooses those
+  relays. `--tor-never-strict on` forbids that too; most onion services then
+  cannot be reached.
 - `kiwi-proxy nyx EXIT` opens nyx, Tor's own monitor, for a Tor exit that is
   up.
 

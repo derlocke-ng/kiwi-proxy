@@ -579,6 +579,8 @@ def cmd_prefs(a: argparse.Namespace) -> int:
         p.tor_never_group, changed = ("" if a.tor_never == "none" else a.tor_never), True
     if a.tor_never_all is not None:
         p.tor_never_all, changed = a.tor_never_all == "on", True
+    if a.tor_never_strict is not None:
+        p.tor_never_strict, changed = a.tor_never_strict == "on", True
     if changed:
         prefs.save(p)
     group = selection.EYES.get(p.tor_never_group, ())
@@ -588,6 +590,11 @@ def cmd_prefs(a: argparse.Namespace) -> int:
         f"no Tor exit leaves through {selection.EYES_TITLES[p.tor_never_group]}"
         + (f" ({', '.join(group)})" if group else "")
         + (" — and no relay of a circuit is there" if group and p.tor_never_all else "")
+        + (
+            ", for onion services too (most cannot be reached)"
+            if group and p.tor_never_all and p.tor_never_strict
+            else ""
+        )
     )
     if changed and a.tor_never is not None:
         _p("Tor exits brought up from now on follow it; running ones at their next start")
@@ -1482,6 +1489,11 @@ def build_parser() -> argparse.ArgumentParser:
     pf.add_argument("--tor-never", choices=("none", "five", "nine", "fourteen"))
     pf.add_argument(
         "--tor-never-all", choices=("on", "off"), help="the group also as entry and middle relays"
+    )
+    pf.add_argument(
+        "--tor-never-strict",
+        choices=("on", "off"),
+        help="... and for onion services too (most then cannot be reached)",
     )
     pf.set_defaults(func=cmd_prefs)
     st = sub.add_parser("storage", help="check podman's storage, repair it, remove leftovers")

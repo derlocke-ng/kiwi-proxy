@@ -24,6 +24,10 @@ class Prefs:
     tor_never_group: str = ""
     # The group also as entry (guard) and middle relays, not only as the exit.
     tor_never_all: bool = False
+    # ... and for onion services too (Tor's StrictNodes). Off: Tor may use such
+    # a relay to reach an onion service, whose relays the service chose. On:
+    # most onion services cannot be reached. Needs kiwi-plugin-tor 0.6.
+    tor_never_strict: bool = False
 
 
 def path():

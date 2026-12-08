@@ -56,6 +56,8 @@ class Selection:
     own_never: tuple[str, ...] = field(default=(), compare=False)
     # the Eyes group for every position (entry, middle, exit), when the preference says so
     never_anywhere: tuple[str, ...] = ()
+    # never_anywhere also for onion services (StrictNodes); most then fail
+    never_strict: bool = False
     # A Tor Browser exit (socks_auth passthrough): a Tor of its own with a control
     # port for the gateway's filter. The exit's id keys the container; the
     # password is not part of the key.
@@ -80,6 +82,7 @@ class Selection:
                 for part in (self.only_countries, self.only_nodes, self.never_countries)
             )
             + ("|all:" + ",".join(self.never_anywhere) if self.never_anywhere else "")
+            + ("|strict" if self.never_strict and self.never_anywhere else "")
             + ("|ctl:" + self.control_for if self.control_for else "")
         )
         return "x" + hashlib.sha256(text.encode()).hexdigest()[:10]
@@ -142,6 +145,7 @@ def of(endpoint) -> Selection | None:
         never_countries=tuple(sorted(set(own) | set(group))),
         own_never=own,
         never_anywhere=tuple(sorted(group)) if prefs.load().tor_never_all else (),
+        never_strict=bool(group and prefs.load().tor_never_all and prefs.load().tor_never_strict),
     )
 
 
