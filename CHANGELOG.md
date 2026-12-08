@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.29.0 — unreleased
+## 0.29.0
 
 - **Onion services work again with a country group blocked for every
   relay.** With Preferences → Tor → "Also as entry and middle relays" on, most
