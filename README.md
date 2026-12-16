@@ -26,6 +26,10 @@ repository.
 
 ![The list of exits in Kiwi Proxy](data/screenshots/1-exits.png)
 
+> [!NOTE]
+> Made with the help of AI (Anthropic's Claude, GitHub Copilot) and tested before every release.
+> Mistakes can still happen: please [tell us](https://github.com/derlocke-ng/kiwi-proxy/issues).
+
 ## Install
 
 ```bash
