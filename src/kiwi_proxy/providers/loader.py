@@ -248,9 +248,20 @@ def account_new_settings(name: str) -> list:
     return list(fn(ctx))
 
 
+def _accounts_changed(name: str) -> list[str]:
+    """The module's accounts changed: its automatic snapshot, or a note that the
+    copy here is newer than its last one. Here and not in the CLI or the window,
+    so no way of changing an account forgets it. A line when none was taken."""
+    from ..snapshots import items
+
+    note = items.auto_module(name)
+    return [note] if note else []
+
+
 def account_new(name: str, values: dict[str, str]) -> list[str]:
     fn, ctx = _account_hook(name, "account_new")
-    return list(fn(ctx, values))
+    lines = list(fn(ctx, values))
+    return lines + _accounts_changed(name)
 
 
 def account_history(name: str, account: str) -> list:
@@ -260,12 +271,14 @@ def account_history(name: str, account: str) -> list:
 
 def account_act(name: str, account: str, action: str) -> list[str]:
     fn, ctx = _account_hook(name, "account_act")
-    return list(fn(ctx, account, action))
+    lines = list(fn(ctx, account, action))
+    return lines + _accounts_changed(name)
 
 
 def account_rename(name: str, account: str, new_name: str) -> None:
     fn, ctx = _account_hook(name, "account_rename")
     fn(ctx, account, new_name)
+    _accounts_changed(name)
 
 
 def account_export(name: str, account: str, dest: str) -> str:
@@ -313,7 +326,8 @@ def account_remove(name: str, account: str) -> list[str]:
             "move those exits to another first"
         )
     fn, ctx = _account_hook(name, "account_remove")
-    return list(fn(ctx, account))
+    lines = list(fn(ctx, account))
+    return lines + _accounts_changed(name)
 
 
 def takes_config(name: str | None) -> bool:

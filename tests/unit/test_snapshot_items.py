@@ -296,3 +296,128 @@ def test_a_snapshot_taken_before_s1_still_restores(tmp_path, monkeypatch):
     secrets.clear(ex.id)
     assert items.restore_exit(ex.id, meta.id).name == "old"
     assert secrets.lookup(ex.id) == "p"
+
+
+# ---------------------------------------------- what no snapshot holds is kept
+PURSE_SRC = """
+from kiwi_proxy.models import ContainerSpec, ProviderManifest
+from kiwi_proxy.providers.base import Account, ContainerProvider, Setting
+
+MANIFEST = ProviderManifest(name="purse", title="Purse", image="example.com/w:latest",
+                            socks_port=1080, needs_account=True)
+
+
+class Purse(ContainerProvider):
+    manifest = MANIFEST
+    account_noun = "wallet"
+
+    def container_spec(self, ctx, *, lease=None, country=None):
+        return ContainerSpec(name=ctx.container_name(lease), image=ctx.image, network=ctx.network)
+
+    def _keys(self, ctx):
+        return sorted((ctx.state_dir / "keystore").glob("*"))
+
+    def accounts(self, ctx, *, refresh=False, only=None):
+        return [Account(id=p.name, name=p.name) for p in self._keys(ctx)]
+
+    def account_new_settings(self, ctx):
+        return [Setting("name", "Name")]
+
+    def account_new(self, ctx, values):
+        (ctx.state_dir / "keystore").mkdir(parents=True, exist_ok=True)
+        (ctx.state_dir / "keystore" / values["name"]).write_bytes(b"key of " + values["name"].encode())
+        return ["made"]
+
+    def account_of(self, ctx, options):
+        return None
+
+    def account_rename(self, ctx, account, name):
+        (ctx.state_dir / "keystore" / account).rename(ctx.state_dir / "keystore" / name)
+
+    def account_remove(self, ctx, account):
+        (ctx.state_dir / "keystore" / account).rename(ctx.state_dir / account)
+        return ["removed"]
+
+
+PROVIDER = Purse()
+"""
+
+
+@pytest.fixture
+def purse(tmp_path, monkeypatch):
+    two_devices(tmp_path, monkeypatch)
+    FakeSecrets(monkeypatch)
+    mdir = paths.module_dir("purse")
+    mdir.mkdir(parents=True)
+    (mdir / "provider.py").write_text(PURSE_SRC)
+    return paths.module_state_dir("purse") / "keystore"
+
+
+def automatic(on: bool) -> None:
+    s = snapshots.load_settings()
+    s.automatic = on
+    snapshots.save_settings(s)
+
+
+@pytest.mark.parametrize("auto", [True, False])
+def test_a_wallet_made_after_the_snapshot_survives_restoring_it(purse, monkeypatch, capsys, auto):
+    automatic(auto)
+    assert run(monkeypatch, capsys, "module", "account", "purse", "new", "name=first")[0] == 0
+    first = items.take_module("purse")
+    assert run(monkeypatch, capsys, "module", "account", "purse", "new", "name=second")[0] == 0
+    code, out = run(
+        monkeypatch, capsys, "snapshot", "restore", "module:purse", "--id", first.id, "--yes"
+    )
+    assert code == 0 and "kept as a snapshot" in out
+    assert [p.name for p in purse.iterdir()] == ["first"]
+    held = [m for m in snapshots.history("module", "purse") if m.id != first.id]
+    assert held, "the second wallet's key is in no snapshot: it is gone"
+    items.restore_module("purse", held[0].id)
+    assert (purse / "second").read_bytes() == b"key of second"
+
+
+def test_an_account_change_takes_the_automatic_snapshot(purse, monkeypatch, capsys):
+    automatic(True)
+    run(monkeypatch, capsys, "module", "account", "purse", "new", "name=first")
+    assert len(snapshots.history("module", "purse")) == 1
+    run(monkeypatch, capsys, "module", "account", "purse", "rename", "first", "main")
+    run(monkeypatch, capsys, "module", "account", "purse", "rm", "main")
+    assert len(snapshots.history("module", "purse")) == 3
+
+
+def test_an_exit_changed_with_automatic_snapshots_off_is_kept_too(tmp_path, monkeypatch, capsys):
+    two_devices(tmp_path, monkeypatch)
+    automatic(False)
+    ex = exits.create("work", Endpoint(host="10.64.0.1", port=1080))
+    first = items.take_exit(ex)
+    assert run(monkeypatch, capsys, "set", "work", "--notes", "only here")[0] == 0
+    items.restore_exit(ex.id, first.id)
+    aside = [m for m in snapshots.history("exit", ex.id) if m.aside]
+    assert len(aside) == 1
+    items.restore_exit(ex.id, aside[0].id)
+    assert exits.load(ex.id).notes == "only here"
+
+
+def test_podman_failing_midway_leaves_the_wallets_where_they_were(purse, monkeypatch, capsys):
+    run(monkeypatch, capsys, "module", "account", "purse", "new", "name=first")
+    first = items.take_module("purse")
+    run(monkeypatch, capsys, "module", "account", "purse", "new", "name=second")
+    real, calls = podman.secret_names, []
+
+    def names(prefix=""):
+        calls.append(prefix)
+        if failing and len(calls) >= failing:
+            raise podman.PodmanError("podman timed out (injected)")
+        return real(prefix)
+
+    monkeypatch.setattr(podman, "secret_names", names)
+    failing = 0
+    items.restore_module("purse", first.id)
+    total = len(calls)
+    undo = next(m for m in snapshots.history("module", "purse") if m.aside)
+    items.restore_module("purse", undo.id)
+    for failing in range(1, total + 1):
+        calls.clear()
+        with pytest.raises(podman.PodmanError, match="injected"):
+            items.restore_module("purse", first.id)
+        assert (purse / "second").read_bytes() == b"key of second", f"lost at call {failing}"

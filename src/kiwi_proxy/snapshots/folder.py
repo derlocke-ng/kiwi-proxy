@@ -373,16 +373,19 @@ class Folder:
         self.snap_file(meta).unlink(missing_ok=True)
         self._cache_drop(meta.id)
 
-    def prune(self, kind: str, item: str, keep: int) -> list[Meta]:
-        """Delete all but `keep` snapshots of an item: the newest of every line
-        always stays (whatever two devices' clocks say), then the newest others."""
+    def prune(self, kind: str, item: str, keep: int, protect: tuple[str, ...] = ()) -> list[Meta]:
+        """Delete all but `keep` snapshots of an item. These always stay, also when
+        they are more than `keep`: the newest of every line (whatever two devices'
+        clocks say), the newest copy kept aside before a restore (the way back, and
+        the only copy of what was here), and the ids in `protect`. Then the newest
+        others."""
         metas = self.metas(kind, item)
-        keepers = [m.id for m in heads(metas)]
+        keepers = {m.id for m in heads(metas)} | set(protect)
+        keepers |= {m.id for m in [m for m in metas if m.aside][:1]}
         for meta in metas:
             if len(keepers) >= max(keep, 1):
                 break
-            if meta.id not in keepers:
-                keepers.append(meta.id)
+            keepers.add(meta.id)
         old = [m for m in metas if m.id not in keepers]
         for meta in old:
             self.remove(meta)

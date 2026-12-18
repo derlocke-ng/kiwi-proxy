@@ -257,6 +257,69 @@ def test_a_restore_keeps_what_was_here_aside(tmp_path, monkeypatch):
     assert read_snapshot(kept[0], tmp_path) == "local"
 
 
+def _keep(n: int) -> None:
+    s = snapshots.load_settings()
+    s.keep = n
+    snapshots.save_settings(s)
+
+
+def _restore_over_local(sid: str) -> tuple[list[str], list]:
+    """Restore `sid` over a changed copy that holds "local"; what was put in
+    place, and the copies kept aside."""
+    kept, seen = [], []
+    snapshots.mark_changed("exit", "e")
+    snapshots.restore(
+        "exit", "e", sid, lambda staging, meta: seen.append((staging / "data.txt").read_text()),
+        here=True,
+        keep_current=lambda: kept.append(
+            snapshots.take("exit", "e", "work", text_fill("local"), aside=True)
+        ),
+    )  # fmt: skip
+    return seen, kept
+
+
+def test_the_undo_copy_survives_a_restore_that_keeps_one_snapshot(tmp_path, monkeypatch):
+    device(tmp_path, monkeypatch, "lime")
+    snapshots.setup(tmp_path / "shared", PASS, device_name="lime")
+    _keep(1)
+    a = snapshots.take("exit", "e", "work", text_fill("A"))
+    seen, kept = _restore_over_local(a.id)
+    assert seen == ["A"]
+    assert kept[0].id in [m.id for m in snapshots.history("exit", "e")]
+    assert read_snapshot(kept[0], tmp_path) == "local"
+    # and the next snapshots do not push it out either: it is the only copy
+    snapshots.take("exit", "e", "work", text_fill("B"))
+    assert read_snapshot(kept[0], tmp_path) == "local"
+    assert len(snapshots.history("exit", "e")) == 2
+
+
+def test_restoring_the_oldest_snapshot_does_not_delete_it_first(tmp_path, monkeypatch):
+    device(tmp_path, monkeypatch, "lime")
+    snapshots.setup(tmp_path / "shared", PASS, device_name="lime")
+    _keep(5)
+    taken = [snapshots.take("exit", "e", "work", text_fill(x)) for x in "ABCDE"]
+    seen, kept = _restore_over_local(taken[0].id)
+    assert seen == ["A"]
+    assert read_snapshot(kept[0], tmp_path) == "local"
+    assert taken[0].id in [m.id for m in snapshots.history("exit", "e")]
+
+
+def test_a_failed_restore_changes_nothing_and_keeps_every_snapshot(tmp_path, monkeypatch):
+    device(tmp_path, monkeypatch, "lime")
+    snapshots.setup(tmp_path / "shared", PASS, device_name="lime")
+    _keep(1)
+    a = snapshots.take("exit", "e", "work", text_fill("A"))
+    snapshots.mark_changed("exit", "e")
+
+    def broken(staging, meta):
+        raise OSError("disk full")
+
+    with pytest.raises(OSError, match="disk full"):
+        snapshots.restore("exit", "e", a.id, broken, here=True, keep_current=lambda: None)
+    assert [m.id for m in snapshots.history("exit", "e")] == [a.id]
+    assert snapshots.relation("exit", "e", here=True).state == "changed_here"
+
+
 # ---------------------------------------------------------- the passphrase
 def test_lock_forgets_and_auto_says_so(tmp_path, monkeypatch):
     device(tmp_path, monkeypatch, "lime")

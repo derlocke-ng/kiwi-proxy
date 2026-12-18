@@ -101,7 +101,7 @@ def restore_exit(item: str, sid: str) -> Exit:
             exits.set_pending_expose(restored.id, held_back, meta.device)
 
     keep = (lambda: take_exit(exits.load(item), aside=True)) if here else None
-    restore(EXIT, item, sid, apply, here=here, keep_current=keep)
+    restore(EXIT, item, sid, apply, here=here, keep_current=keep, keep_always=True)
     return exits.load(item)
 
 
@@ -205,14 +205,15 @@ def restore_module(name: str, sid: str) -> None:
             raise SnapshotError(f"{name} is running; take its exits down first")
         incoming = staging / "state"
         incoming.mkdir(exist_ok=True)
-        old = target.with_name(f".{target.name}.old-{os.urandom(4).hex()}")
-        if target.exists():
-            os.rename(target, old)
+        # Everything that is only read, before anything moves: podman may fail here.
         values = json.loads((staging / "secrets.json").read_text())
         prefix = _module_secret_prefix(name)
         existing = set(podman.secret_names(prefix))
         previous = {k: podman.secret_value(prefix + k) for k in values if prefix + k in existing}
         written: list[str] = []
+        old = target.with_name(f".{target.name}.old-{os.urandom(4).hex()}")
+        if target.exists():
+            os.rename(target, old)
         try:
             os.rename(incoming, target)
             for key, value in values.items():
@@ -235,7 +236,10 @@ def restore_module(name: str, sid: str) -> None:
 
     keep = (lambda: take_module(name, aside=True)) if here else None
     paths.modules_state_dir().mkdir(parents=True, exist_ok=True)
-    restore(MODULE, name, sid, apply, here=here, keep_current=keep, staging_root=paths.data_dir())
+    restore(
+        MODULE, name, sid, apply, here=here, keep_current=keep, keep_always=True,
+        staging_root=paths.data_dir(),
+    )  # fmt: skip
 
 
 # ---------------------------------------------------------------- lookups

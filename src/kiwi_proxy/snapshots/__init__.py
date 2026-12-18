@@ -25,6 +25,7 @@ import shutil
 import socket
 import tarfile
 import tempfile
+import threading
 import uuid
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
@@ -241,16 +242,27 @@ def _save_state(folder_id: str, kind: str, item: str, st: ItemState) -> None:
     tmp.replace(path)
 
 
+_held = threading.local()  # the items this thread has locked
+
+
 @contextlib.contextmanager
 def _item_lock(kind: str, item: str) -> Iterator[None]:
-    """One snapshot or restore of an item at a time, across the three apps."""
+    """One snapshot or restore of an item at a time, across the three apps. A
+    restore holds it while it keeps the current copy, which is a snapshot too: the
+    thread that has it may take it again."""
+    held = _held.__dict__.setdefault("items", set())
+    if (kind, item) in held:
+        yield
+        return
     directory = paths.runtime_dir() / "snapshot-locks"
     directory.mkdir(parents=True, exist_ok=True)
     with (directory / f"{kind}-{item}.lock").open("w") as fh:
         fcntl.flock(fh, fcntl.LOCK_EX)
+        held.add((kind, item))
         try:
             yield
         finally:
+            held.discard((kind, item))
             fcntl.flock(fh, fcntl.LOCK_UN)
 
 
@@ -304,7 +316,8 @@ def take(
 ) -> Meta:
     """Snapshot this device's copy of an item into the folder, then prune the
     item to the number to keep. `aside` keeps it without making it the copy's new
-    base (the copy is about to be replaced by a restore). `supersede` lists
+    base (the copy is about to be replaced by a restore), and prunes nothing: the
+    restore does that when it is done. `supersede` lists
     snapshots from other devices this copy wins over (the user chose it)."""
     if kind not in KINDS:
         raise SnapshotError(f"unknown kind {kind!r}")
@@ -334,7 +347,7 @@ def take(
         )
         if not aside:
             _save_state(opened.id, kind, item, ItemState(meta.id, ancestors, False))
-        opened.prune(kind, item, s.keep)
+            opened.prune(kind, item, s.keep)
     return meta
 
 
@@ -349,10 +362,15 @@ def auto(
     version: str = __version__,
 ) -> str | None:
     """An automatic snapshot: nothing when snapshots are not set up or switched
-    off; otherwise taken, and a line to show when that was not possible. Never
-    raises — it rides along with something else the user did."""
+    off; otherwise taken, and a line to show when that was not possible. Without
+    one, the copy is noted as changed since its last snapshot. Never raises — it
+    rides along with something else the user did."""
     s = load_settings()
-    if s is None or not s.automatic:
+    if s is None:
+        return None
+    with contextlib.suppress(SnapshotError, OSError):
+        mark_changed(kind, item)  # a snapshot that is taken clears it
+    if not s.automatic:
         return None
     try:
         take(kind, item, name, fill, extra=extra, app=app, version=version)
@@ -457,13 +475,20 @@ def restore(
     *,
     here: bool,
     keep_current: Callable[[], object] | None = None,
+    keep_always: bool = False,
     staging_root: Path | None = None,
 ) -> Meta:
     """Restore one snapshot: unpack it into a staging folder, hand that to `apply`
     (which moves it into place), and record it as this device's base.
 
     When the device has a copy with unsnapshotted changes, `keep_current` is called
-    first; it takes a snapshot *aside*, so the restore can be undone."""
+    first; it takes a snapshot *aside*, so the restore can be undone. `keep_always`
+    calls it even when no change was noted: for small items whose changes can come
+    from places that do not note them (a module's own files).
+
+    The snapshot is unpacked before anything else, and old ones are pruned only once
+    the restore is done: never the one restored, nor the copy just kept."""
+    s = _settings()
     opened = folder()
     metas = opened.metas(kind, item)
     meta = next((m for m in metas if m.id == sid or m.id.startswith(sid)), None)
@@ -474,20 +499,22 @@ def restore(
             f"the snapshot of {meta.name} from {meta.device} has not fully arrived yet; "
             "wait for the sync to finish"
         )
-    if here and keep_current is not None:
-        st = _load_state(opened.id, kind, item)
-        if st.changed or st.base is None or st.base != meta.id:
-            keep_current()
     root = staging_root or paths.data_dir()
     root.mkdir(parents=True, exist_ok=True)
     with _item_lock(kind, item):
         staging = Path(tempfile.mkdtemp(prefix=".restore-", dir=root))
         try:
             opened.extract(meta, staging)
+            if here and keep_current is not None:
+                st = _load_state(opened.id, kind, item)
+                if keep_always or st.changed or st.base is None or st.base != meta.id:
+                    keep_current()
             apply(staging, meta)
         finally:
             shutil.rmtree(staging, ignore_errors=True)
         _save_state(opened.id, kind, item, ItemState(meta.id, list(meta.ancestors), False))
+        with contextlib.suppress(SnapshotError, OSError):
+            opened.prune(kind, item, s.keep, protect=(meta.id,))
     return meta
 
 

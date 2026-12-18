@@ -58,6 +58,7 @@ keystore's passphrase; the node's database is left out.
   `kiwi-proxy snapshot now`.
 
 Five are kept per item, ten at most (`kiwi-proxy snapshot set --keep N`). The
+newest copy kept before a restore always stays, even beyond that number. The
 oldest goes when a new one is made; the newest of each line never does.
 
 ## Which copy is newer
@@ -85,8 +86,7 @@ using an older copy", on by default): restore and bring up, or bring up as it is
 When both changed, you choose: use the snapshot, or keep this device's copy (it
 then becomes the newest, for every device).
 
-**A restore can be undone.** When this device's copy has changes no snapshot holds,
-it is snapshotted first ("kept before a restore" in the history), and that one can
+**A restore can be undone.** What this device has is snapshotted first ("kept before a restore" in the history), and that one can
 be restored like any other.
 
 A restore is refused while the exit is up (take it down first), and when another
@@ -165,7 +165,7 @@ kiwi-proxy snapshot forget EXIT | module:NAME --yes   delete its snapshots from 
 
 `kiwi_proxy.snapshots` is the library: `take(kind, item, name, fill)`,
 `relation(kind, item, here=…)`, `restore(kind, item, id, apply, here=…,
-keep_current=…)`, `mark_changed`, `mark_in_use` / `in_use_elsewhere`, and the
+keep_current=…, keep_always=…)`, `mark_changed`, `mark_in_use` / `in_use_elsewhere`, and the
 screens in `kiwi_proxy.ui.snapshots` (the Snapshots preferences page, the unlock
 prompt, the history dialog, the "newer copy" prompt). The kinds are `exit`,
 `module`, `profile` and `box`.
