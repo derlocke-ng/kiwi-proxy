@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.30.0
 
 - **A free exit for someone who has none:** `kiwi-proxy setup` offers one when
   an installed module has it (kiwi-plugin-vpn: Riseup VPN), asked at a
