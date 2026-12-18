@@ -81,7 +81,7 @@ is not part of the install because it downloads a lot. It is safe to run again
 at any time.
 
 1. It builds the gateway image, `kiwi-proxy/gateway:latest`, from
-   `containers/gateway/Containerfile`. The image is based on Fedora 43 and
+   `containers/gateway/Containerfile`. The image is based on Fedora 45 and
    downloads its packages from Fedora's servers.
 2. It downloads the list of DNS-over-HTTPS resolvers from
    `download.dnscrypt.info` and keeps the entries kiwi-proxy uses.

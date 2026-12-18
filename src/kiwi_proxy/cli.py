@@ -312,6 +312,8 @@ def cmd_show(a: argparse.Namespace) -> int:
             )
     if note := gateway.provider_note(ex):
         _p(f"  tunnel    {note[0]}")
+    if gateway.image_pending(paths.gateway_name(ex.id)):
+        _p("  image     older than the current gateway image; down and up takes the new one")
     if gateway.tunnel_passes(ex, max_age=0) is False:
         _p("  tunnel    the VPN is not answering; it comes back by itself when the server does")
     if ex.endpoint.options:

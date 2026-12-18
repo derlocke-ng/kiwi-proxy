@@ -1015,6 +1015,8 @@ class ExitDetails(Adw.Dialog):
             except providers.ProviderError as exc:
                 label = str(exc)
             up.add(_row(noun[:1].upper() + noun[1:], label))
+        if gateway.image_pending(paths.gateway_name(ex.id)):
+            up.add(_row("Gateway image", "a newer one waits; used when the exit next starts"))
         up.add(_row("Resolve through", _resolve_label(ex.dns)))
         lists = ", ".join(BLOCKLIST_LABELS.get(n, (n,))[0].lower() for n in ex.dns.blocklists)
         up.add(_row("Ad-blocking", lists or "off"))

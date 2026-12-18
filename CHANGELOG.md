@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- **The gateway image is based on Fedora 45.** Fedora 43 reached its end of
+  life on 2 December 2026.
+- **A gateway running on an older image says so** (`show`, the reuse note of
+  `up`, the exit's details): an update rebuilt the image, or brought newer
+  sources, while it ran. It is never restarted for it; down and up take the
+  new image.
+- Unit tests never run podman; see the fix plan's T0.
+
 ## 0.29.0
 
 - **Onion services work again with a country group blocked for every

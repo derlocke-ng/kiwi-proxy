@@ -1,5 +1,5 @@
 # kiwi-proxy gateway: owns the network namespace, holds the only route out.
-FROM registry.fedoraproject.org/fedora:43
+FROM registry.fedoraproject.org/fedora:45
 
 LABEL org.opencontainers.image.source="https://github.com/derlocke-ng/kiwi-proxy" \
       org.opencontainers.image.description="kiwi-proxy gateway: a network namespace whose only route is one SOCKS5 upstream" \

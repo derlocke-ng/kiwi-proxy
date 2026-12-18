@@ -217,6 +217,10 @@ An exit can be named by its name or by the first characters of its id.
 
 - `kiwi-proxy doctor` says what is missing.
 - `kiwi-proxy logs EXIT` shows why a gateway or its provider did not start.
+- `kiwi-proxy show EXIT` says when a running gateway is on an older gateway
+  image than the current one (after an update). It keeps running as it is,
+  with everyone in it; `kiwi-proxy down EXIT` and `up` again take the new
+  image. The app says the same in the exit's details.
 - **VPN not answering** on a VPN exit means its server does not answer right
   now. The tunnel reconnects by itself once the server answers again, and
   nothing leaves the exit meanwhile. See [VPN exits](modules.md#vpn-exits).

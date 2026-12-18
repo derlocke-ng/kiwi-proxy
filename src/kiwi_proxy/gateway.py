@@ -496,6 +496,30 @@ def _remove_member(name: str) -> None:
     podman.rm(name)
 
 
+IMAGE_PENDING = (
+    "this gateway runs on an older gateway image; it takes the current one when the "
+    "exit next starts (kiwi-proxy down, then up)"
+)
+
+
+def image_pending(name: str) -> bool:
+    """A running gateway whose image is not the current one: the image was rebuilt
+    since it started, or an update brought newer sources than the image has. It is
+    told, never acted on: a restart removes everyone who joined the gateway. Not
+    knowing (podman did not answer) is not a pending update."""
+    from . import setup
+
+    if not podman.is_running(name):
+        return False
+    started = podman.container_image_id(name)
+    if not started:
+        return False
+    if setup.image_state(paths.GATEWAY_IMAGE, "gateway") == "stale":
+        return True
+    now = podman.image_id(paths.GATEWAY_IMAGE)
+    return bool(now) and now != started
+
+
 def _ensure_current_gateway_image() -> None:
     """Rebuild the gateway image when kiwi-proxy was updated since it was built
     (its forwarder, its firewall): a gateway from an older image would lack what
@@ -586,6 +610,8 @@ def up(
     if podman.is_running(spec.name):
         current = podman.labels(spec.name).get(paths.CONFIG_LABEL)
         if current == spec.labels[paths.CONFIG_LABEL] and not replace:
+            if image_pending(spec.name):
+                notes.append(IMAGE_PENDING)
             return result(True, pl.info)
         users = _running_dependents(spec.name)
         if (users or held(ex.id)) and not replace:

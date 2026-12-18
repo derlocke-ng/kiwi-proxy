@@ -24,7 +24,14 @@ class FakePodman:
         self.committed: list[tuple[str, str]] = []
         self.fail_commit = False
         self.provider_ip = "10.89.231.7"
+        self.image_id = "sha-1"  # what kiwi-proxy/gateway:latest points at now
+        self.image_state = "current"  # setup.image_state: current | stale | missing
         m = monkeypatch
+        from kiwi_proxy import setup
+
+        m.setattr(podman, "image_id", lambda image: self.image_id)
+        m.setattr(podman, "container_image_id", lambda n: self.containers.get(n, {}).get("image"))
+        m.setattr(setup, "image_state", lambda image, name: self.image_state)
         m.setattr(podman, "available", lambda: True)
         m.setattr(podman, "is_running", lambda n: self.containers.get(n, {}).get("running", False))
         m.setattr(podman, "exists", lambda n: n in self.containers)
@@ -57,6 +64,7 @@ class FakePodman:
     def start(self, spec, **k):
         self.started.append(spec.name)
         self.containers[spec.name] = {
+            "image": self.image_id,
             "running": True,
             "labels": dict(spec.labels),
             "env": dict(spec.env),
@@ -291,6 +299,45 @@ def test_a_second_consumer_reuses_the_running_gateway(new_exit, fake):
     assert again.reused
     assert fake.started == [paths.gateway_name(ex.id)]
     assert "kf-br-x" in fake.containers  # nobody was kicked out
+
+
+def test_a_gateway_on_an_older_image_says_so_and_keeps_running(new_exit, fake):
+    """An update rebuilt the gateway image while a gateway ran on the old one:
+    its users keep their session, and the reuse says a restart takes the new
+    image. Nothing restarts by itself."""
+    ex = remote(new_exit)
+    gateway.up(ex)
+    assert not gateway.image_pending(paths.gateway_name(ex.id))
+    assert not any("image" in n for n in gateway.up(ex).notes)
+    fake.image_id = "sha-2"  # rebuilt
+    again = gateway.up(ex)
+    assert again.reused and fake.started == [paths.gateway_name(ex.id)]
+    assert gateway.image_pending(paths.gateway_name(ex.id))
+    assert any(n == gateway.IMAGE_PENDING for n in again.notes)
+
+
+def test_sources_newer_than_the_image_also_count_as_pending(new_exit, fake):
+    ex = remote(new_exit)
+    gateway.up(ex)
+    fake.image_state = "stale"  # an update installed, the image not yet rebuilt
+    assert gateway.image_pending(paths.gateway_name(ex.id))
+
+
+def test_a_restart_takes_the_current_image(new_exit, fake):
+    ex = remote(new_exit)
+    gateway.up(ex)
+    fake.image_id = "sha-2"
+    gateway.down(ex.id)
+    gw = gateway.up(ex)
+    assert not gw.reused and not gateway.image_pending(paths.gateway_name(ex.id))
+    assert fake.containers[paths.gateway_name(ex.id)]["image"] == "sha-2"
+
+
+def test_no_answer_about_images_is_not_a_pending_update(new_exit, fake, monkeypatch):
+    ex = remote(new_exit)
+    gateway.up(ex)
+    monkeypatch.setattr(podman, "container_image_id", lambda n: None)
+    assert not gateway.image_pending(paths.gateway_name(ex.id))
 
 
 def test_changed_settings_replace_an_idle_gateway(new_exit, fake):
@@ -798,3 +845,14 @@ def test_a_direct_exit_has_no_proxy_but_kiwis_resolver_and_lists(monkeypatch):
     monkeypatch.setattr(gateway.podman, "available", lambda: True)
     with pytest.raises(gateway.GatewayError, match="direct exit resolves names itself"):
         gateway.up(ex)
+
+
+def test_show_says_when_a_newer_gateway_image_waits(new_exit, fake, capsys):
+    from kiwi_proxy import cli, exits
+
+    ex = remote(new_exit)
+    exits.save(ex)
+    gateway.up(ex)
+    fake.image_id = "sha-2"
+    assert cli.main(["show", ex.name]) == 0
+    assert "older than the current gateway image" in capsys.readouterr().out

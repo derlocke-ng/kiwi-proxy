@@ -313,6 +313,18 @@ def container_env(name: str, key: str) -> str | None:
     return None
 
 
+def image_id(image: str) -> str | None:
+    """The ID an image name points at now; None when there is none."""
+    proc = _run(["image", "inspect", "--format", "{{.Id}}", image], check=False)
+    return proc.stdout.strip() or None if proc.returncode == 0 else None
+
+
+def container_image_id(name: str) -> str | None:
+    """The ID of the image a container was started from; None when unknown."""
+    proc = _run(["inspect", "--format", "{{.Image}}", name], check=False)
+    return proc.stdout.strip() or None if proc.returncode == 0 else None
+
+
 def image_exists(image: str) -> bool:
     return _run(["image", "exists", image], check=False).returncode == 0
 

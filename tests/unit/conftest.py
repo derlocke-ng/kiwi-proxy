@@ -56,6 +56,8 @@ def empty_podman(monkeypatch):
     monkeypatch.setattr(podman, "labels", lambda name: {})
     monkeypatch.setattr(podman, "container_ip", lambda name, network: None)
     monkeypatch.setattr(podman, "container_env", lambda name, key: None)
+    monkeypatch.setattr(podman, "container_image_id", lambda name: None)
+    monkeypatch.setattr(podman, "image_id", lambda image: None)
     return podman
 
 
