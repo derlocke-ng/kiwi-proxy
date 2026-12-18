@@ -72,7 +72,7 @@ def test_one_container_serves_every_lease(ports_module):
     assert providers.lease_alive(ports_module, "60001") is False
 
 
-def test_a_new_ip_only_on_request(ports_module, monkeypatch, capsys):
+def test_a_new_ip_only_on_request(ports_module, monkeypatch, capsys, empty_podman):
     monkeypatch.setattr(podman, "is_running", lambda name: False)
     ex = _new("work", ports_module, country="us")
     assert gateway.renews(ex)
@@ -114,7 +114,7 @@ type(PROVIDER).exit_options = _exit_options
 )
 
 
-def test_an_exit_keeps_the_modules_own_options(capsys):
+def test_an_exit_keeps_the_modules_own_options(capsys, empty_podman):
     import json
 
     from kiwi_proxy import cli, exits, gateway, paths, providers

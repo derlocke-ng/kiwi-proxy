@@ -98,7 +98,7 @@ def test_leases_for_filters_by_country_only_where_the_module_can(fakemyst):
     assert [x.id for x in providers.leases_for(old, octx, "de")] == ["de", "se"]
 
 
-def test_cli_settings_config_and_leases(fakemyst, capsys):
+def test_cli_settings_config_and_leases(fakemyst, capsys, empty_podman):
     assert cli.main(["module", "settings", "fakemyst"]) == 0
     out = capsys.readouterr().out
     assert "keystore" in out and "[file]" in out and "not configured" in out

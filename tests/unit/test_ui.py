@@ -19,7 +19,12 @@ from gi.repository import Adw, Gtk  # noqa: E402
 from kiwi_proxy import exits, providers, secrets  # noqa: E402
 from kiwi_proxy.models import Endpoint, Expose  # noqa: E402
 
-pytestmark = pytest.mark.skipif(not Gtk.init_check(), reason="no display; GTK cannot initialise")
+pytestmark = [
+    pytest.mark.skipif(not Gtk.init_check(), reason="no display; GTK cannot initialise"),
+    # Every window asks podman what runs and which images exist, also from its
+    # workers, where a refusal would only be logged: answer as an empty machine.
+    pytest.mark.usefixtures("empty_podman"),
+]
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -489,7 +494,9 @@ def test_the_window_offers_what_is_only_in_the_folder(snapshot_env, tmp_path):
     assert not win.snap_banner.get_revealed()
 
 
-def test_the_window_says_when_the_folder_is_newer_and_when_it_is_locked(snapshot_env, tmp_path):
+def test_the_window_says_when_the_folder_is_newer_and_when_it_is_locked(
+    snapshot_env, tmp_path, empty_podman
+):
     from kiwi_proxy import snapshots
     from kiwi_proxy.snapshots import items
     from kiwi_proxy.ui.window import Window

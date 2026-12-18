@@ -38,7 +38,7 @@ def test_parse_expose_rejects(spec):
         cli.parse_expose(spec)
 
 
-def test_add_list_show(capsys):
+def test_add_list_show(capsys, empty_podman):
     assert cli.main(["add", "work", "socks5://u:pw@10.64.0.1:1080", "--dns", "remote"]) == 0
     ex = exits.resolve_ref("work")
     assert ex.endpoint.username == "u" and secrets.lookup(ex.id) == "pw"
@@ -101,7 +101,7 @@ def test_rm_refuses_another_apps_exit(fake, capsys):
     assert exits.find_by_name("work") is None
 
 
-def test_socks_auth_flag(capsys):
+def test_socks_auth_flag(capsys, empty_podman):
     cli.main(["add", "tb", "10.64.0.1:1080", "--socks-auth", "passthrough"])
     assert exits.resolve_ref("tb").socks_auth == "passthrough"
     cli.main(["set", "tb", "--socks-auth", "inject"])

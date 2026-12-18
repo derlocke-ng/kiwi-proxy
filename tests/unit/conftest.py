@@ -26,6 +26,61 @@ def _hermetic(tmp_path, monkeypatch):
     from kiwi_proxy import gateway
 
     monkeypatch.setattr(gateway, "_ensure_current_gateway_image", lambda: None)
+    # nor runs podman at all: a unit test that reaches the real command fails
+    # here, on every machine, instead of passing where podman works and failing
+    # (or building images) elsewhere. Stub the podman function it needs.
+    from kiwi_proxy import podman
+
+    monkeypatch.setattr(podman, "subprocess", NoPodman())
+
+
+class UnexpectedPodman(AssertionError):
+    pass
+
+
+@pytest.fixture
+def empty_podman(monkeypatch):
+    """Podman's read-only questions answered as on a machine with no kiwi
+    containers, images or secrets, for tests that pass through them (a list,
+    a status, the window's checks). Anything that would change the machine
+    still fails through NoPodman."""
+    from kiwi_proxy import podman
+
+    monkeypatch.setattr(podman, "available", lambda: True)
+    monkeypatch.setattr(podman, "ps", lambda all_=True, labels=None: [])
+    monkeypatch.setattr(podman, "exists", lambda name: False)
+    monkeypatch.setattr(podman, "is_running", lambda name: False)
+    monkeypatch.setattr(podman, "image_exists", lambda image: False)
+    monkeypatch.setattr(podman, "secret_names", lambda prefix="": [])
+    monkeypatch.setattr(podman, "secret_exists", lambda name: False)
+    monkeypatch.setattr(podman, "labels", lambda name: {})
+    monkeypatch.setattr(podman, "container_ip", lambda name, network: None)
+    monkeypatch.setattr(podman, "container_env", lambda name, key: None)
+    return podman
+
+
+class NoPodman:
+    """Stands in for the subprocess module inside kiwi_proxy.podman: everything
+    passes through except running podman itself."""
+
+    def __getattr__(self, name):
+        import subprocess
+
+        return getattr(subprocess, name)
+
+    @staticmethod
+    def run(args, *a, **kw):
+        import subprocess
+
+        # A test that fakes subprocess.run itself (test_podman) gets its fake.
+        if subprocess.run is _REAL_RUN and args and str(args[0]).rsplit("/", 1)[-1] == "podman":
+            raise UnexpectedPodman(f"a unit test ran podman: {' '.join(map(str, args))}")
+        return subprocess.run(args, *a, **kw)
+
+
+import subprocess as _subprocess  # noqa: E402
+
+_REAL_RUN = _subprocess.run
 
 
 def make_exit(module=None, lease=None, port=1080, **kw) -> Exit:

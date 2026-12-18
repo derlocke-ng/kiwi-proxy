@@ -154,7 +154,7 @@ def test_up_returns_live_socks_endpoint(fake_module, monkeypatch):
     assert calls["net"] == paths.PROVIDERS_NETWORK
 
 
-def test_up_fails_when_container_exits(fake_module, monkeypatch):
+def test_up_fails_when_container_exits(fake_module, monkeypatch, empty_podman):
     _stub_podman(monkeypatch, running=False)
     provider, manifest = providers.load("faketor")
     ctx = providers.context_for("faketor", manifest)

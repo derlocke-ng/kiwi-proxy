@@ -90,7 +90,7 @@ def _exit(name, module, wallet=None, country="de"):
     return exits.load(ex.id)
 
 
-def test_the_modules_key_names_the_provider_container(wallets_module):
+def test_the_modules_key_names_the_provider_container(wallets_module, empty_podman):
     a = _exit("a", wallets_module)
     b = _exit("b", wallets_module, wallet="0xbb")
     assert providers.keys_leases(wallets_module)
@@ -150,7 +150,7 @@ def test_cli_lists_shows_and_acts(wallets_module, capsys):
     assert cli.main(["module", "account", wallets_module, "show", "nope"]) == 1
 
 
-def test_a_wallet_given_by_name_is_kept_by_its_id(wallets_module, capsys):
+def test_a_wallet_given_by_name_is_kept_by_its_id(wallets_module, capsys, empty_podman):
     assert providers.clean_options(wallets_module, {"wallet": "Second"}) == {"wallet": "0xbb"}
     assert providers.clean_options(wallets_module, {"wallet": "bb"}) == {"wallet": "0xbb"}
     with pytest.raises(

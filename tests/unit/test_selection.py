@@ -131,7 +131,7 @@ def test_the_provider_gets_the_selection_and_its_own_container(monkeypatch):
         gateway.ensure_provider(ex)
 
 
-def test_cli_lists(capsys):
+def test_cli_lists(capsys, empty_podman):
     assert (
         cli.main(
             [

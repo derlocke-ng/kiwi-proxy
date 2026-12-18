@@ -142,7 +142,7 @@ def run(monkeypatch, capsys, *argv, stdin: str | None = None):
     return code, out.out + out.err
 
 
-def test_the_cli_round_trip(tmp_path, monkeypatch, capsys):
+def test_the_cli_round_trip(tmp_path, monkeypatch, capsys, empty_podman):
     shared = tmp_path / "shared"
     device(tmp_path, monkeypatch, "lime")
     code, _ = run(monkeypatch, capsys, "add", "mullvad", "socks5://u:pw@10.64.0.1:1080")

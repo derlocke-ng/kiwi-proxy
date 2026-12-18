@@ -174,7 +174,9 @@ def test_what_the_module_says_about_its_running_tunnel_is_shown(
     assert gateway.provider_note(ex) is None  # only while it runs
 
 
-def test_whether_a_vpn_tunnel_carries_traffic_is_asked_inside_it(vpn_module, tmp_path, monkeypatch):
+def test_whether_a_vpn_tunnel_carries_traffic_is_asked_inside_it(
+    vpn_module, tmp_path, monkeypatch, empty_podman
+):
     import subprocess
 
     from kiwi_proxy import gateway, podman
