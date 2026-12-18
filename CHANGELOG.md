@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **New users learn where a free exit comes from:** with no exit yet, `setup`
+  and the empty window name the free plugins not installed (`kiwi install
+  kiwi-plugin-vpn` for Riseup VPN, `kiwi install kiwi-plugin-tor` for Tor).
+  A free offer from a module without a config file (Tor) adds a plain module
+  exit.
+
 - **Mullvad is no longer a DNS service.** Mullvad discontinued its public DNS
   on 2 November 2026, and the DNSCrypt list dropped it. New exits ask Quad9,
   Cloudflare and Google. An exit or the preferences that still name Mullvad

@@ -79,7 +79,9 @@ note to the exit.
 
 With no exit yet, `kiwi-proxy setup` offers a free one when an installed module
 has one, and the empty window shows **Add a Free Exit**. The VPN module
-(kiwi-plugin-vpn) offers Riseup VPN: free, no account, run on donations. Asked
+(kiwi-plugin-vpn) offers Riseup VPN: free, no account, run on donations. The
+Tor module (kiwi-plugin-tor) offers Tor. When either isn't installed, setup and
+the empty window say so, with the `kiwi install` line for it. Asked
 at a terminal, added only on yes; `kiwi-proxy setup --add-free` adds it without
 asking. More on it in the
 [VPN module](https://github.com/derlocke-ng/kiwi-plugin-vpn#free-vpn).

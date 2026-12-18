@@ -13,6 +13,27 @@ from dataclasses import dataclass
 from . import exits, providers
 from .models import Exit
 
+# Plugins that give a free exit, for someone who has neither installed: the
+# module name, the package to install, what it gives.
+FREE_PLUGINS = (
+    ("vpn", "kiwi-plugin-vpn", "Riseup VPN, free, no account"),
+    ("tor", "kiwi-plugin-tor", "Tor, free, run by volunteers"),
+)
+
+
+def missing_plugins() -> list[tuple[str, str]]:
+    """(package, what it gives) for each free plugin not installed here."""
+    return [(pkg, what) for name, pkg, what in FREE_PLUGINS if not providers.is_installed(name)]
+
+
+def hint() -> str | None:
+    """One line for someone with no exit, naming the free plugins not installed;
+    None when all are."""
+    missing = missing_plugins()
+    if not missing:
+        return None
+    return "Free exits: " + "; ".join(f"kiwi install {pkg} ({what})" for pkg, what in missing)
+
 
 @dataclass(frozen=True)
 class Offer:
@@ -55,12 +76,15 @@ def add(offer: Offer, name: str | None = None) -> Exit:
     """Make an exit from an offer: the module builds its config (a Riseup
     certificate, for instance), checked like any. The name is the offer's
     unless given, made unique."""
-    text = providers.config_from(offer.module, offer.source)
     base = name or offer.label.replace(" (free)", "").replace(",", "").strip() or "free"
     unique, n = base, 2
     while exits.find_by_name(unique):
         unique, n = f"{base} {n}", n + 1
     ep = exits.module_endpoint(offer.module, lease=None, country=None)
+    if not providers.takes_config(offer.module):
+        # A module exit with nothing more to it (Tor): as `add --module` makes it.
+        return exits.create(unique, ep)
+    text = providers.config_from(offer.module, offer.source)
     ex = exits.create(unique, ep)
     ex.dns.mode = "resolver"  # a VPN exit resolves names itself, as `add --config` does
     exits.save(ex)

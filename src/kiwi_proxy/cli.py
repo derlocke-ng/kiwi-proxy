@@ -1189,9 +1189,15 @@ def _offer_free(a: argparse.Namespace) -> None:
     from . import free
 
     offer = free.suggestion()
+    if (more := free.hint()) is not None:
+        _p(f"\n{more}")
     if offer is None:
         return
-    command = f"kiwi-proxy add free --module {offer.module} --from {offer.source}"
+    command = (
+        f"kiwi-proxy add free --module {offer.module} --from {offer.source}"
+        if providers.takes_config(offer.module)
+        else f"kiwi-proxy add free --module {offer.module}"
+    )
     _p(f"\nA free exit is offered: {offer.label}, {offer.detail}.")
     if offer.help:
         _p("  " + offer.help)

@@ -961,3 +961,13 @@ def test_an_empty_window_offers_the_free_exit_a_module_has():
     _pump(lambda: exits.list_exits())
     assert [e.name for e in exits.list_exits()] == ["Riseup VPN"]
     _pump(lambda: not win.free_row.get_visible())
+
+
+def test_an_empty_window_names_the_free_plugins_not_installed():
+    from kiwi_proxy.ui.window import Window
+
+    win = Window(application=None)
+    _pump(lambda: win.free_hint.get_visible())
+    text = win.free_hint.get_label()
+    assert "kiwi install kiwi-plugin-vpn" in text and "kiwi install kiwi-plugin-tor" in text
+    assert not win.free_row.get_visible(), "nothing installed offers a free exit"
