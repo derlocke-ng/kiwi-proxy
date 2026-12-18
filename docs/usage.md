@@ -75,6 +75,15 @@ A new exit starts with the DNS settings from your preferences (see
 [DNS and ad-blocking](dns.md#preferences-for-new-exits)). `--notes TEXT` adds a
 note to the exit.
 
+### A free exit
+
+With no exit yet, `kiwi-proxy setup` offers a free one when an installed module
+has one, and the empty window shows **Add a Free Exit**. The VPN module
+(kiwi-plugin-vpn) offers Riseup VPN: free, no account, run on donations. Asked
+at a terminal, added only on yes; `kiwi-proxy setup --add-free` adds it without
+asking. More on it in the
+[VPN module](https://github.com/derlocke-ng/kiwi-plugin-vpn#free-vpn).
+
 ### Direct exits
 
 ```bash

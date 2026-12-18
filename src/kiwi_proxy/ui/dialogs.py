@@ -902,7 +902,7 @@ class SourcePicker(Adw.Dialog):
         super().__init__(title="Import", content_width=420, content_height=420)
         self.module, self._on_pick = module, on_pick
         page = Adw.PreferencesPage()
-        self.group = Adw.PreferencesGroup(description="from NetworkManager")
+        self.group = Adw.PreferencesGroup(description="Found on this computer, and free VPNs")
         self.status = Adw.ActionRow(title="looking…", use_markup=False)
         self.group.add(self.status)
         page.add(self.group)
@@ -910,17 +910,24 @@ class SourcePicker(Adw.Dialog):
         view.add_top_bar(Adw.HeaderBar())
         view.set_content(page)
         self.set_child(view)
-        worker.run(lambda: providers.config_sources(module), self._show, self._failed)
+
+        def look():
+            found = providers.config_sources(module)
+            return [(src, providers.source_help(module, src.id)) for src in found]
+
+        worker.run(look, self._show, self._failed)
 
     def _show(self, found) -> None:
         if not found:
             self.status.set_title("none found")
             return
         self.group.remove(self.status)
-        for src in found:
+        for src, why in found:
             row = Adw.ActionRow(title=src.label, subtitle=src.detail or "", use_markup=False)
             row.set_activatable(True)
             row.connect("activated", self._on_row, src)
+            if why:
+                explain(row, why, app="providers", anchor="free-vpn")
             self.group.add(row)
 
     def _failed(self, exc: Exception) -> None:

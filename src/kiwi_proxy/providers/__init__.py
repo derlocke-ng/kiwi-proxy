@@ -46,6 +46,7 @@ from .loader import (
     context_for,
     discover,
     exit_options,
+    free_sources,
     get_provider,
     has_accounts,
     is_installed,
@@ -55,6 +56,7 @@ from .loader import (
     load,
     manages,
     manifest_of,
+    source_help,
     takes_config,
 )
 
@@ -94,6 +96,8 @@ __all__ = [
     "check_config",
     "config_from",
     "config_sources",
+    "free_sources",
+    "source_help",
     "container_of",
     "context_for",
     "discover",

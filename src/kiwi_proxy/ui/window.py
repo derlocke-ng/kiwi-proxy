@@ -11,7 +11,7 @@ gi.require_version("Adw", "1")
 
 from gi.repository import Adw, Gdk, Gio, GLib, Gtk  # noqa: E402
 
-from .. import dns, exits, gateway, paths, podman, selection, snapshots, storage  # noqa: E402
+from .. import dns, exits, free, gateway, paths, podman, selection, snapshots, storage  # noqa: E402
 from ..pacing import Backoff  # noqa: E402
 from ..snapshots import items as snapshot_items  # noqa: E402
 from . import help as help_ui  # noqa: E402
@@ -19,6 +19,7 @@ from . import snapshots as snapshot_ui  # noqa: E402
 from . import storage as storage_ui  # noqa: E402
 from . import worker  # noqa: E402
 from .dialogs import ExitDetails, ExitEditor, ModulesDialog, proxy_url  # noqa: E402
+from .help import info_button  # noqa: E402
 from .notice import Notice  # noqa: E402
 
 # How often the snapshot folder is looked at (in window ticks): a sync client
@@ -156,10 +157,20 @@ class Window(Adw.ApplicationWindow):
         from_folder.connect(
             "clicked", lambda *_: snapshot_ui.choose_folder(self, self._snapshots_changed)
         )
+        # A free exit, when an installed module offers one (vpn: Riseup VPN):
+        # shown once a look in the background found it.
+        self.free_button = Gtk.Button()
+        self.free_button.add_css_class("pill")
+        self.free_button.connect("clicked", self._on_free)
+        self.free_row = Gtk.Box(spacing=6, halign=Gtk.Align.CENTER, visible=False)
+        self.free_row.append(self.free_button)
+        self._free_offer = None
         buttons = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, halign=Gtk.Align.CENTER)
         buttons.append(create)
+        buttons.append(self.free_row)
         buttons.append(from_folder)
         self.empty.set_child(buttons)
+        self._look_for_free()
 
         self.stack = Gtk.Stack()
         self.stack.add_named(self.page, "list")
@@ -210,6 +221,41 @@ class Window(Adw.ApplicationWindow):
         self._check_environment()
         self._repair_on_start()
         GLib.timeout_add_seconds(REFRESH_SECONDS, self._tick)
+
+    # ------------------------------------------------------------- free exit
+    def _look_for_free(self) -> None:
+        if exits.list_exits():
+            return
+
+        def found(offer) -> None:
+            if offer is None or self._closed:
+                return
+            self._free_offer = offer
+            self.free_button.set_label(f"Add a Free Exit ({offer.label.replace(' (free)', '')})")
+            if offer.help:
+                self.free_row.append(info_button(offer.help, app="providers", anchor="free-vpn"))
+            self.free_row.set_visible(True)
+
+        worker.run(free.suggestion, found, lambda _exc: None)
+
+    def _on_free(self, *_args) -> None:
+        offer = self._free_offer
+        if offer is None:
+            return
+        self.free_button.set_sensitive(False)
+        self.free_button.set_label("Adding…")
+
+        def done(ex) -> None:
+            self.free_row.set_visible(False)
+            self.refresh()
+            self._toast(f"{ex.name} added: bring it up with Up, or use it from Kiwi Fox")
+
+        def failed(exc: Exception) -> None:
+            self.free_button.set_sensitive(True)
+            self.free_button.set_label(f"Add a Free Exit ({offer.label.replace(' (free)', '')})")
+            self._alert("No free exit added", str(exc))
+
+        worker.run(lambda: free.add(offer), done, failed)
 
     # ------------------------------------------------------------------ list
     def _on_close_request(self, *_args) -> bool:

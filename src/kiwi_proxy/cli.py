@@ -1169,8 +1169,42 @@ def cmd_setup(a: argparse.Namespace) -> int:
     _p("")
     for step in steps:
         _p(f"  {step}")
+    if exits.list_exits():
+        _p("\nReady.")
+        return 0
     _p("\nReady — add an exit with `kiwi-proxy add <name> <endpoint>`")
+    _offer_free(a)
     return 0
+
+
+def _offer_free(a: argparse.Namespace) -> None:
+    """Someone with no exit yet: the free one an installed module offers (vpn:
+    Riseup VPN), asked for at a terminal, named otherwise. Never added unasked."""
+    from . import free
+
+    offer = free.suggestion()
+    if offer is None:
+        return
+    command = f"kiwi-proxy add free --module {offer.module} --from {offer.source}"
+    _p(f"\nA free exit is offered: {offer.label}, {offer.detail}.")
+    if offer.help:
+        _p("  " + offer.help)
+    if getattr(a, "yes_free", False) or (sys.stdin.isatty() and _yes("Add it now? [y/N] ")):
+        try:
+            ex = free.add(offer)
+        except Exception as exc:  # noqa: BLE001 - setup is done; this is an extra
+            print(f"kiwi-proxy: no free exit added: {exc}", file=sys.stderr)
+            return
+        _p(f"added {ex.name}: kiwi-proxy up '{ex.name}'")
+    else:
+        _p(f"  to add it: {command}")
+
+
+def _yes(prompt: str) -> bool:
+    try:
+        return input(prompt).strip().lower() in ("y", "yes")
+    except EOFError:
+        return False
 
 
 def cmd_doctor(a: argparse.Namespace) -> int:
@@ -1696,9 +1730,14 @@ def build_parser() -> argparse.ArgumentParser:
     )
     dn_.set_defaults(func=cmd_dns)
 
-    sub.add_parser(
-        "setup", help="build the gateway image, fetch DNS data, prepare modules"
-    ).set_defaults(func=cmd_setup)
+    su = sub.add_parser("setup", help="build the gateway image, fetch DNS data, prepare modules")
+    su.add_argument(
+        "--add-free",
+        dest="yes_free",
+        action="store_true",
+        help="with no exit yet, add the free one a module offers (vpn: Riseup VPN) without asking",
+    )
+    su.set_defaults(func=cmd_setup)
     sub.add_parser("doctor", help="check the environment").set_defaults(func=cmd_doctor)
 
     m = sub.add_parser("module", help="manage provider modules (tor, vpn, 9proxy, mysterium)")

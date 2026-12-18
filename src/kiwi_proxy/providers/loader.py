@@ -364,6 +364,25 @@ def config_sources(name: str) -> list:
     return list(find(context_for(name, manifest))) if callable(find) else []
 
 
+def free_sources(name: str) -> list:
+    """Sources a module offers that need no account (vpn: Riseup VPN), as
+    Leases; empty when it offers none or has no such hook."""
+    prov, manifest = load(name)
+    find = getattr(prov, "free_sources", None)
+    return list(find(context_for(name, manifest))) if callable(find) else []
+
+
+def source_help(name: str, source: str) -> str | None:
+    """The why behind a source, for its (?) (vpn: who runs Riseup VPN and what
+    it costs them); None when the module says nothing."""
+    try:
+        prov, manifest = load(name)
+    except ProviderError:
+        return None
+    say = getattr(prov, "source_help", None)
+    return say(context_for(name, manifest), source) if callable(say) else None
+
+
 def config_from(name: str, source: str) -> str:
     """The config text of one of those sources, by id or label."""
     prov, manifest = load(name)

@@ -298,6 +298,14 @@ why it cannot be an exit. kiwi-proxy keeps the text as the exit's secret (kind
 `vpnconfig`, keyed by the exit, which becomes the lease) and forgets it with the
 exit. `config_server(text) -> (host, port)` labels the exit by its server.
 
+`config_sources(ctx) -> [Lease]` and `config_from(ctx, id) -> str` offer configs
+the module finds or makes (vpn: NetworkManager's connections, Riseup VPN);
+`--from ID` and the app's **Import…** use them. `free_sources(ctx) -> [Lease]`
+names the ones that need no account: someone with no exit is offered the first
+(`kiwi-proxy setup`, the empty Kiwi Proxy and Kiwi Fox windows,
+`kiwi_proxy.free`). `source_help(ctx, id) -> str | None` is the why behind a
+source's (?).
+
 ### One container for several leases; leases handed out; new IPs
 
 - `container_for(ctx, lease) -> name`: the container serving a lease, when it is

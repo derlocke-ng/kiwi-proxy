@@ -943,3 +943,21 @@ def test_a_password_on_a_reachable_port_says_it_travels_unencrypted():
     assert "unencrypted" in ed.auth_row.get_subtitle()
     ed.bind_row.set_text("127.0.0.1")
     assert not ed.auth_row.get_subtitle()
+
+
+def test_an_empty_window_offers_the_free_exit_a_module_has():
+    from test_free import FREE_MODULE_SRC
+
+    from kiwi_proxy import exits, paths
+    from kiwi_proxy.ui.window import Window
+
+    mdir = paths.module_dir("freevpn")
+    mdir.mkdir(parents=True, exist_ok=True)
+    (mdir / "provider.py").write_text(FREE_MODULE_SRC)
+    win = Window(application=None)
+    _pump(lambda: win.free_row.get_visible())
+    assert win.free_button.get_label() == "Add a Free Exit (Riseup VPN)"
+    win.free_button.emit("clicked")
+    _pump(lambda: exits.list_exits())
+    assert [e.name for e in exits.list_exits()] == ["Riseup VPN"]
+    _pump(lambda: not win.free_row.get_visible())

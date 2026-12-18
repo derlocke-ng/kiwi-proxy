@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **A free exit for someone who has none:** `kiwi-proxy setup` offers one when
+  an installed module has it (kiwi-plugin-vpn: Riseup VPN), asked at a
+  terminal; `setup --add-free` adds it without asking; the empty window shows
+  **Add a Free Exit**, with the why behind its (?). Modules say what they
+  offer with `free_sources` and `source_help`; `kiwi_proxy.free` adds one.
+- **Import…** in the exit dialog shows a module's sources beyond
+  NetworkManager (Riseup VPN), each with its (?) where the module has one.
+
 - **A resolver the published list dropped no longer breaks the others.**
   Mullvad's DoH resolver is gone from the DNSCrypt resolver list (December
   2026). `dns sync` and `setup` now cache every stamp the list still has and
