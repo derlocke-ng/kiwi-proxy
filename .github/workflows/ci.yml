@@ -7,8 +7,8 @@ jobs:
   test:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
         with:
           repository: derlocke-ng/kiwi-server
           path: kiwi-server
@@ -21,6 +21,8 @@ jobs:
           .venv/bin/pip install -q pydantic pytest ruff jinja2 pyyaml
       - run: .venv/bin/ruff check src tests containers && .venv/bin/ruff format --check src tests containers
       - run: xvfb-run -a .venv/bin/python -m pytest tests/unit -q
+      - name: the notice bar is kiwi-template's
+        run: bash tools/notice-check.sh
         env:
           KIWI_SERVER_SRC: ${{ github.workspace }}/kiwi-server
           PYTHONPATH: src:.
@@ -33,7 +35,7 @@ jobs:
   gateway-image:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
       - run: for f in tests/smoke/gateway.sh containers/gateway/entrypoint.sh; do bash -n "$f"; done
       - run: podman version && podman info --format '{{.Host.NetworkBackend}} rootless={{.Host.Security.Rootless}}'
       - name: build, without a cache that could hide a broken step

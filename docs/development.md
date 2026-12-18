@@ -69,9 +69,17 @@ changelog section as its notes.
 
 The gateway image for kiwi-server machines,
 `ghcr.io/derlocke-ng/kiwi-proxy/gateway`, is built and pushed by
-`.github/workflows/images.yml` for every pushed `v*` tag. It can also be run
-by hand on GitHub (**Run workflow**). A desktop does not need this image:
-`kiwi-proxy setup` builds its own.
+`.github/workflows/images.yml` for every pushed `v*` tag, but only after its
+`verify` job passed `.github/verify-tag.sh`: the same checks as `release.yml`
+(signed by a key in `.github/allowed_signers`, the manifest's version) and
+that the build is that tag's commit. Only the job after it may write
+packages. By hand on GitHub (**Run workflow**), it builds an already published
+release again, named by its tag. `tests/unit/test_verify_tag.py` tries the
+checks offline. A desktop does not need this image: `kiwi-proxy setup` builds
+its own.
+
+Workflow actions are pinned to full commit SHAs, with the release in a
+comment. To move one, look the release's commit up and change both.
 
 The documentation in `docs/` reaches kiwi-network.eu with the next release
 tag. Run the documentation checker before you tag:

@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **The gateway image is published only for a verified release:**
+  `images.yml` runs `.github/verify-tag.sh` (signed tag, manifest version,
+  the tag's own commit) in a job without package rights; only after it passes
+  may the next job push. Run by hand, it rebuilds an already published
+  release. Workflow actions are pinned to commit SHAs, the third-party login
+  action is gone. `tools/notice-check.sh` checks the notice bar against
+  kiwi-template, in CI too.
+
 - **`list` asks podman once**, however many exits (it was two commands per
   exit: 100 for 50 exits). When podman doesn't answer, `list` shows `?` and
   `--json` gives `"running": null`, instead of every exit as down.

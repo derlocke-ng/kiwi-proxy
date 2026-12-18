@@ -5,35 +5,78 @@ name: images
 # building them. A desktop builds its own with `kiwi-proxy setup`; nothing here is
 # needed for that.
 #
-# It runs for every v* tag the maintainer pushes (release.yml creates no tag),
-# and by hand ("Run workflow") to publish an image again.
+# Only a verified release is published: the `verify` job checks the tag the
+# way release.yml does (.github/verify-tag.sh: signed by a key in
+# .github/allowed_signers, the manifest's version, the checked-out commit) and
+# holds no right to write packages. The `gateway` job gets that right only
+# after it passed. By hand ("Run workflow") it builds an already published
+# release again, named by its tag. Actions are pinned to full commit SHAs.
 on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      tag:
+        description: "a published release to build again, e.g. v0.30.0"
+        required: true
 
-permissions:
-  contents: read
-  packages: write
+permissions: {}
 
 jobs:
-  gateway:
+  verify:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      tag: ${{ steps.check.outputs.tag }}
+    env:
+      TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
     steps:
-      - uses: actions/checkout@v4
-      - name: Log in to GHCR
-        uses: redhat-actions/podman-login@v1
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Build and push
+      - name: the tag is a release tag
         run: |
           set -euo pipefail
+          grep -qE '^v[0-9]+(\.[0-9]+){0,3}$' <<<"$TAG" || { echo "::error::$TAG is not a release tag"; exit 1; }
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          ref: refs/tags/${{ env.TAG }}
+          fetch-depth: 0
+      - name: by hand, only a release that was published
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh release view "$TAG" >/dev/null || { echo "::error::$TAG has no published release"; exit 1; }
+      - id: check
+        name: signed, versioned, checked out
+        run: |
+          set -euo pipefail
+          git fetch --quiet --force origin "refs/tags/$TAG:refs/tags/$TAG"
+          bash .github/verify-tag.sh "$TAG"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+  gateway:
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    env:
+      TAG: ${{ needs.verify.outputs.tag }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          ref: refs/tags/${{ env.TAG }}
+      - name: Build and push
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ACTOR: ${{ github.actor }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$TOKEN" | podman login ghcr.io --username "$ACTOR" --password-stdin
           REF="ghcr.io/derlocke-ng/kiwi-proxy/gateway"
-          VERSION="$(sed -n 's/^VERSION=//p' kiwi.manifest | head -1)"
+          VERSION="${TAG#v}"
           podman build -t "$REF:$VERSION" -t "$REF:latest" containers/gateway
           podman push "$REF:$VERSION"
           podman push "$REF:latest"
           DIGEST=$(podman inspect --format '{{ index .RepoDigests 0 }}' "$REF:$VERSION" || true)
-          echo "### gateway: \`$DIGEST\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "### gateway $TAG: \`$DIGEST\`" >> "$GITHUB_STEP_SUMMARY"
