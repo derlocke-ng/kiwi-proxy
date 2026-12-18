@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.31.1
 
 - **Restoring a module's settings can no longer lose a wallet.** A wallet made
   after the snapshot was replaced by the restore without being kept, although
