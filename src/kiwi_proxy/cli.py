@@ -214,8 +214,14 @@ def _exit_dict(ex: Exit, up=_ASK) -> dict:
 
 
 def _services(text: str) -> list[str]:
-    """--upstream quad9,mullvad: the DNS services, each a known one."""
+    """--upstream quad9,cloudflare: the DNS services, each a known one."""
+    from .models import RETIRED_SERVICES
+
     names = [n.strip().lower() for n in text.split(",") if n.strip()]
+    if gone := [n for n in names if n in RETIRED_SERVICES]:
+        raise ValueError(
+            f"{gone[0]}: {RETIRED_SERVICES[gone[0]]}; one or more of {', '.join(dns.SERVICE_ORDER)}"
+        )
     unknown = [n for n in names if n not in dns.UPSTREAMS]
     if unknown or not names:
         raise ValueError(

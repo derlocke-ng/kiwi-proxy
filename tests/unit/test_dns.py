@@ -65,12 +65,25 @@ def test_toml_sends_queries_through_the_forwarder(monkeypatch):
 
 
 def test_several_services_and_the_fastest_answers(monkeypatch):
-    stamps = {"quad9-doh-ip4-port443-filter-pri": "sdns://q", "mullvad-doh": "sdns://m"}
+    stamps = {"quad9-doh-ip4-port443-filter-pri": "sdns://q", "cloudflare": "sdns://c"}
     monkeypatch.setattr(dns, "load_stamps", lambda: stamps)
     cfg = dns.toml_config(
-        ["quad9", "mullvad", "nope"], blocklist="/b", forwarder="127.0.0.1", forwarder_port=1080
+        ["quad9", "cloudflare", "nope"], blocklist="/b", forwarder="127.0.0.1", forwarder_port=1080
     )
-    assert "server_names = ['quad9-doh-ip4-port443-filter-pri', 'mullvad-doh']" in cfg
+    assert "server_names = ['quad9-doh-ip4-port443-filter-pri', 'cloudflare']" in cfg
     assert "lb_strategy = 'first'" in cfg  # always the fastest that answers
-    assert "[static.'mullvad-doh']\nstamp = 'sdns://m'" in cfg
+    assert "[static.'cloudflare']\nstamp = 'sdns://c'" in cfg
     assert "[static.'quad9-doh-ip4-port443-filter-pri']\nstamp = 'sdns://q'" in cfg
+
+
+def test_an_exit_that_still_names_mullvad_drops_it():
+    """Mullvad discontinued its public DNS on 2 November 2026."""
+    from kiwi_proxy.models import DnsConfig
+
+    both = DnsConfig.model_validate({"upstream": "mullvad", "upstreams": ["mullvad", "cloudflare"]})
+    assert both.services == ["cloudflare"] and both.upstream == "cloudflare"
+    only = DnsConfig.model_validate({"upstream": "mullvad", "upstreams": ["mullvad"]})
+    assert only.services == ["quad9"], "asked nothing else: Quad9 instead"
+    old = DnsConfig.model_validate({"upstream": "mullvad"})
+    assert old.services == ["quad9"]
+    assert "mullvad" not in dns.UPSTREAMS and "mullvad" not in dns.SERVICE_ORDER

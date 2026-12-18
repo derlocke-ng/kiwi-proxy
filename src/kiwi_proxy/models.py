@@ -12,7 +12,13 @@ from __future__ import annotations
 import datetime as dt
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+# DNS services that no longer exist: dropped wherever a stored record still
+# names one (an exit, the preferences), and refused with the reason when asked.
+RETIRED_SERVICES = {
+    "mullvad": "Mullvad discontinued its public DNS on 2 November 2026",
+}
 
 
 class Strict(BaseModel):
@@ -83,6 +89,18 @@ class DnsConfig(Strict):
     # fastest that answers. Empty: `upstream` alone (exits from before 0.14).
     upstreams: list[str] = Field(default_factory=list)
     blocklists: list[str] = Field(default_factory=lambda: ["oisd-big"])
+
+    @field_validator("upstreams")
+    @classmethod
+    def _no_retired(cls, names: list[str]) -> list[str]:
+        return [n for n in names if n not in RETIRED_SERVICES]
+
+    @model_validator(mode="after")
+    def _upstream_alive(self):
+        # An exit that asked only a retired service asks Quad9 instead.
+        if self.upstream in RETIRED_SERVICES:
+            self.upstream = self.upstreams[0] if self.upstreams else "quad9"
+        return self
 
     @property
     def services(self) -> list[str]:

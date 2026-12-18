@@ -33,13 +33,17 @@ to the upstream as they are.
 
 ## Which DNS services an exit asks
 
-The resolver can ask Quad9, Mullvad, Cloudflare and Google. A new exit asks all
-four, and dnscrypt-proxy uses the fastest of them that answers, so one service
-that is down costs nothing. `--upstream` chooses fewer:
+The resolver can ask Quad9, Cloudflare and Google. A new exit asks all three,
+and dnscrypt-proxy uses the fastest of them that answers, so one service that
+is down costs nothing. `--upstream` chooses fewer:
 
 ```bash
-kiwi-proxy set work --upstream quad9,mullvad
+kiwi-proxy set work --upstream quad9,cloudflare
 ```
+
+Mullvad discontinued its public DNS on 2 November 2026. An exit or the
+preferences that still name it leave it out; an exit that asked only Mullvad
+asks Quad9.
 
 The resolver does not send EDNS Client Subnet, the part of a DNS query that
 tells a service where the asker is. The services already see the exit's
@@ -85,7 +89,7 @@ DoH resolvers again.
 keep their own settings; change those with `kiwi-proxy set`.
 
 ```bash
-kiwi-proxy prefs --upstream quad9,mullvad
+kiwi-proxy prefs --upstream quad9,cloudflare
 kiwi-proxy prefs --blocklist oisd-small
 kiwi-proxy prefs --no-blocklist
 ```

@@ -109,8 +109,10 @@ def test_socks_auth_flag(capsys, empty_podman):
 
 
 def test_an_exit_can_ask_several_dns_services(capsys):
-    assert cli.main(["add", "dns2", "10.64.0.1:1080", "--upstream", "quad9,Mullvad"]) == 0
-    assert exits.find_by_name("dns2").dns.services == ["quad9", "mullvad"]
+    assert cli.main(["add", "dns2", "10.64.0.1:1080", "--upstream", "quad9,Cloudflare"]) == 0
+    assert exits.find_by_name("dns2").dns.services == ["quad9", "cloudflare"]
+    assert cli.main(["add", "dns4", "10.64.0.3:1080", "--upstream", "mullvad"]) == 1
+    assert "Mullvad discontinued its public DNS" in capsys.readouterr().err
     assert cli.main(["add", "dns3", "10.64.0.2:1080", "--upstream", "quad9,nope"]) == 1
     assert "unknown DNS service nope" in capsys.readouterr().err
     assert cli.main(["prefs", "--upstream", "cloudflare"]) == 0

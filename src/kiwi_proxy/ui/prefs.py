@@ -16,7 +16,6 @@ from .help import explain  # noqa: E402
 UPSTREAM_LABELS = {
     "quad9": "Quad9",
     "cloudflare": "Cloudflare",
-    "mullvad": "Mullvad",
     "google": "Google",
 }
 

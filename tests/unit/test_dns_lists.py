@@ -148,19 +148,19 @@ def test_a_small_download_keeps_the_good_copy(lists, monkeypatch):
 
 def test_a_service_the_list_dropped_keeps_its_cached_stamp(lists, monkeypatch):
     monkeypatch.setattr(dns, "load_stamps", REAL_LOAD_STAMPS)
-    """The published list dropped mullvad-doh in December 2026: the others are
-    still updated, and mullvad's old stamp stays."""
+    """The published list drops a service (as it dropped Mullvad's in December
+    2026): the others are still updated, and the dropped one's old stamp stays."""
     out = lists / "stamps.txt"
     every = sorted(dns.UPSTREAMS.values())
     out.write_text("".join(f"{n} sdns://old-{n}\n" for n in every))
     monkeypatch.setattr(
-        dns, "fetch_stamps", lambda: {n: f"sdns://new-{n}" for n in every if n != "mullvad-doh"}
+        dns, "fetch_stamps", lambda: {n: f"sdns://new-{n}" for n in every if n != "cloudflare"}
     )
-    with pytest.raises(dns.StampsIncomplete, match="mullvad-doh: not in the resolver list now"):
+    with pytest.raises(dns.StampsIncomplete, match="cloudflare: not in the resolver list now"):
         dns.sync_stamps()
     got = dict(line.split(" ", 1) for line in out.read_text().splitlines())
-    assert got["mullvad-doh"] == "sdns://old-mullvad-doh"
-    assert all(got[n] == f"sdns://new-{n}" for n in every if n != "mullvad-doh")
+    assert got["cloudflare"] == "sdns://old-cloudflare"
+    assert all(got[n] == f"sdns://new-{n}" for n in every if n != "cloudflare")
 
 
 def test_a_fresh_install_gets_every_stamp_the_list_has(lists, monkeypatch):
@@ -168,7 +168,7 @@ def test_a_fresh_install_gets_every_stamp_the_list_has(lists, monkeypatch):
     out = lists / "stamps.txt"
     every = sorted(dns.UPSTREAMS.values())
     monkeypatch.setattr(
-        dns, "fetch_stamps", lambda: {n: f"sdns://{n}" for n in every if n != "mullvad-doh"}
+        dns, "fetch_stamps", lambda: {n: f"sdns://{n}" for n in every if n != "cloudflare"}
     )
     with pytest.raises(dns.StampsIncomplete, match="exits skip it"):
         dns.sync_stamps()
@@ -190,12 +190,12 @@ def test_the_resolver_skips_a_service_without_a_stamp(monkeypatch):
         dns, "load_stamps", lambda: {"quad9-doh-ip4-port443-filter-pri": "sdns://q"}
     )
     cfg = dns.toml_config(
-        ["quad9", "mullvad"], blocklist="/b", forwarder="127.0.0.1", forwarder_port=1
+        ["quad9", "cloudflare"], blocklist="/b", forwarder="127.0.0.1", forwarder_port=1
     )
-    assert "quad9-doh" in cfg and "mullvad" not in cfg
+    assert "quad9-doh" in cfg and "cloudflare" not in cfg
     monkeypatch.setattr(dns, "load_stamps", lambda: {})
     with pytest.raises(RuntimeError, match="dns sync"):
-        dns.toml_config(["mullvad"], blocklist="/b", forwarder="127.0.0.1", forwarder_port=1)
+        dns.toml_config(["cloudflare"], blocklist="/b", forwarder="127.0.0.1", forwarder_port=1)
 
 
 def test_show_tells_a_missing_list_from_one_switched_off(lists, capsys, empty_podman):

@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- **Mullvad is no longer a DNS service.** Mullvad discontinued its public DNS
+  on 2 November 2026, and the DNSCrypt list dropped it. New exits ask Quad9,
+  Cloudflare and Google. An exit or the preferences that still name Mullvad
+  leave it out when read; an exit that asked only Mullvad asks Quad9.
+  `--upstream mullvad` says why it is gone.
+
 ## 0.30.0
 
 - **A free exit for someone who has none:** `kiwi-proxy setup` offers one when

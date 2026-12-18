@@ -42,12 +42,11 @@ DIRECT = "Direct (no proxy)"
 _UPSTREAM_LABELS = {
     "quad9": "Quad9 · blocks malware",
     "cloudflare": "Cloudflare",
-    "mullvad": "Mullvad",
     "google": "Google",
 }
 
 
-SERVICE_HINTS = {"quad9": "blocks malware", "mullvad": "no logs"}
+SERVICE_HINTS = {"quad9": "blocks malware"}
 CONFIG_HINT = "a WireGuard .conf or an OpenVPN .ovpn"
 RENEW_HINT = "uses one IP from your balance"
 LOGIN_HINT = "asks for a username and password: below"

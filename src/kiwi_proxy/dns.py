@@ -30,16 +30,16 @@ UPSTREAMS: dict[str, str] = {
     "google": "google",
     "cloudflare": "cloudflare",
     "quad9": "quad9-doh-ip4-port443-filter-pri",
-    "mullvad": "mullvad-doh",
 }
 DEFAULT_UPSTREAM = "google"
 # How the services are listed, and what a new exit asks (all of them: the
 # resolver uses the fastest that answers, so one that fails costs nothing).
-SERVICE_ORDER = ["quad9", "mullvad", "cloudflare", "google"]
+SERVICE_ORDER = ["quad9", "cloudflare", "google"]
 
 
 def clean_services(names) -> list[str]:
-    """Known services only, each once, in the order given."""
+    """Known services only, each once, in the order given (a retired one, such
+    as Mullvad, is left out)."""
     return [n for n in dict.fromkeys(names or []) if n in UPSTREAMS]
 
 

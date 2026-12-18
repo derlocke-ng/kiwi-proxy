@@ -309,13 +309,13 @@ def test_blocklists_and_resolve_through_are_chosen_per_exit():
     assert ed.collect()["dns"].blocklists == ["oisd-big"]  # the default, ticked
     # A resolver in the gateway with every service by default: the fastest answers.
     d = ed.collect()["dns"]
-    assert d.mode == "resolver" and d.services == ["quad9", "mullvad", "cloudflare", "google"]
+    assert d.mode == "resolver" and d.services == ["quad9", "cloudflare", "google"]
     ed.list_rows["oisd-big"].set_active(False)
     ed.list_rows["oisd-nsfw"].set_active(True)
     assert ed.collect()["dns"].blocklists == ["oisd-nsfw"]
     ed.service_rows["google"].set_active(False)
-    ed.service_rows["cloudflare"].set_active(False)
-    assert ed.collect()["dns"].services == ["quad9", "mullvad"]
+    assert ed.collect()["dns"].services == ["quad9", "cloudflare"]
+    assert "mullvad" not in ed.service_rows, "Mullvad's DNS is gone (2 Nov 2026)"
     for row in ed.service_rows.values():
         row.set_active(False)
     with pytest.raises(ValueError, match="at least one DNS service"):
