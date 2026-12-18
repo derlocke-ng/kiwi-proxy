@@ -288,6 +288,12 @@ server_names = [{server_names}]
 # the fastest of them that answers
 lb_strategy = 'first'
 
+# No plain DNS ever: the stamps carry their servers' addresses, so nothing needs
+# bootstrapping, the system resolver is never asked, and the start does not wait
+# for a route to a plain DNS server (the gateway's own readiness check decides).
+ignore_system_dns = true
+netprobe_timeout = 0
+
 # Every query leaves through this exit's own upstream, over TCP because SOCKS5
 # carries no UDP. The gateway firewall is the guarantee, not this setting: a
 # query that tries to go direct is dropped, never leaked.

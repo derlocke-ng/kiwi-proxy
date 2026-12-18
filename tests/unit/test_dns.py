@@ -87,3 +87,10 @@ def test_an_exit_that_still_names_mullvad_drops_it():
     old = DnsConfig.model_validate({"upstream": "mullvad"})
     assert old.services == ["quad9"]
     assert "mullvad" not in dns.UPSTREAMS and "mullvad" not in dns.SERVICE_ORDER
+
+
+def test_the_resolver_never_asks_plain_dns_or_waits_for_it(monkeypatch):
+    monkeypatch.setattr(dns, "load_stamps", lambda: {"google": "sdns://g"})
+    cfg = dns.toml_config(["google"], blocklist="/b", forwarder="127.0.0.1", forwarder_port=1080)
+    assert "ignore_system_dns = true" in cfg and "netprobe_timeout = 0" in cfg
+    assert "force_tcp = true" in cfg and "proxy = 'socks5://127.0.0.1:1080'" in cfg

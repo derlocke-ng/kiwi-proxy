@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- The gateway's resolver says outright that it uses no plain DNS: it never
+  asks the system resolver (`ignore_system_dns`) and doesn't wait for a route
+  to a plain DNS server at start (`netprobe_timeout = 0`). Its stamps carry
+  their servers' addresses, so it needs no bootstrap lookups either.
+
 - **VPN exits come back by themselves.** A tunnel exit's network namespace now
   belongs to a small holder container; the tunnel (Gluetun) and the gateway
   join it. When the tunnel dies, its firewall rules stay in the namespace (no
