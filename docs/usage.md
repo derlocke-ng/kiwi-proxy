@@ -217,6 +217,11 @@ An exit can be named by its name or by the first characters of its id.
 
 - `kiwi-proxy doctor` says what is missing.
 - `kiwi-proxy logs EXIT` shows why a gateway or its provider did not start.
+- A start fails, and says why, when the gateway does not get ready within a
+  minute, or when its resolver does not answer (names would not resolve). What
+  that start made is removed again; nothing joins a gateway that is not ready.
+  `kiwi-proxy show EXIT` names the exit's mode: sealed (only its upstream),
+  the VPN tunnel's, or direct (this machine's own connection, not sealed).
 - `kiwi-proxy show EXIT` says when a running gateway is on an older gateway
   image than the current one (after an update). It keeps running as it is,
   with everyone in it; `kiwi-proxy down EXIT` and `up` again take the new

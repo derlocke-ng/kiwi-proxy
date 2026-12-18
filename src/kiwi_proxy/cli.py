@@ -303,6 +303,7 @@ def cmd_show(a: argparse.Namespace) -> int:
     _p(_exit_line(ex))
     _p(f"  id        {ex.id}")
     _p(f"  gateway   {paths.gateway_name(ex.id)}")
+    _p(f"  mode      {gateway.MODES[gateway.mode(ex)]}")
     _p(
         f"  endpoint  {ex.endpoint.label}{' (user ' + ex.endpoint.username + ')' if ex.endpoint.username else ''}"
     )

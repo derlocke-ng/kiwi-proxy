@@ -58,6 +58,22 @@ def is_running(name: str) -> bool:
     return state == "true"
 
 
+def state(name: str) -> str:
+    """running | stopped | absent, or PodmanError when podman does not answer:
+    for a decision (tear down?) "not known" must not read as "not running"."""
+    p = _run(["container", "exists", name], check=False)
+    if p.returncode == 1:
+        return "absent"
+    if p.returncode != 0:
+        raise PodmanError(f"podman container exists {name} failed: {p.stderr.strip()}")
+    s = _run(["inspect", name, "--format", "{{.State.Running}}"], check=False)
+    if s.returncode != 0:
+        if _run(["container", "exists", name], check=False).returncode == 1:
+            return "absent"  # it went meanwhile
+        raise PodmanError(f"podman inspect {name} failed: {s.stderr.strip()}")
+    return "running" if s.stdout.strip() == "true" else "stopped"
+
+
 def rm(name: str, *, force: bool = True, wait: float = 5.0) -> None:
     """Remove and wait for it to actually be gone.
 

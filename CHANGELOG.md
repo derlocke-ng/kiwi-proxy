@@ -9,6 +9,20 @@
   sources, while it ran. It is never restarted for it; down and up take the
   new image.
 - Unit tests never run podman; see the fix plan's T0.
+- **A gateway is used only when it is ready.** The gateway writes how far its
+  start got (firewall, listener, DNS) to a file kiwi-proxy reads; a start that
+  does not get ready in a minute, or whose resolver does not answer, fails and
+  says so, instead of going on with a note. What that start made goes again
+  (the gateway, and a provider it started). A gateway already running is
+  checked the same way before it is reused; one that is not working is started
+  over when nobody is in it. Not being able to tell never tears anything down.
+- **One start or stop of an exit at a time**, also across processes: up, down,
+  release, reap and heal wait for each other. reap leaves a gateway started in
+  the last two minutes alone (a browser may be about to join it), and a VPN
+  exit whose host port changed is no longer restarted under its users.
+- **show and the exit's details say the mode**: sealed, the VPN tunnel's, or
+  direct, whose ready line no longer says "sealed". Needs the gateway image
+  rebuilt (`kiwi-proxy setup`); older images still count by their log line.
 - **An exit record that does not read is said**, by id and field (`list`,
   `doctor`, the window's **Can't Be Read**), instead of left out silently.
 

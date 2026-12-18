@@ -44,6 +44,11 @@ fi
 KF_FORWARDER_PORT="${KF_FORWARDER_PORT:-1080}"
 KF_EXPOSE_PORT="${KF_EXPOSE_PORT:-}"
 KF_DNS_MODE="${KF_DNS_MODE:-resolver}"
+# How far the start got, one key=value per line: kiwi-proxy reads it with
+# podman exec (a log can rotate away; this file is this container's own).
+READY_FILE=/tmp/kf-ready
+: > "$READY_FILE"
+state() { printf '%s\n' "$1" >> "$READY_FILE"; }
 RESOLVER_CFG=/run/kf/dnscrypt-proxy.toml
 
 case "$KF_EXPOSE_PORT" in *[!0-9]*) die "KF_EXPOSE_PORT must be a port number";; esac
@@ -70,10 +75,12 @@ if [ "$KF_UPSTREAM" = direct ] && [ -n "${KF_OPEN:-}" ]; then
     # A Direct exit: no proxy and no tunnel, this machine's own connection. Nothing
     # is sealed; what it adds is the resolver and the blocklists.
     log "firewall: none (a direct exit: this machine's own connection)"
+    state policy=open
 elif [ "$KF_UPSTREAM" = direct ]; then
     # The tunnel's own firewall (gluetun's) allows only the tunnel and its server:
     # it stays as it is, nothing here flushes it.
     log "firewall: the tunnel's own (its kill switch); traffic leaves only through the tunnel"
+    state policy=tunnel
 else
 log "firewall: default drop, permitting only ${KF_ENDPOINT_IP}:${KF_ENDPOINT_PORT}${KF_CONTROL_IP:+ and ${KF_CONTROL_IP}:${KF_CONTROL_PORT:-9052} (Tor control)}"
 nft -f - <<EOF
@@ -103,6 +110,7 @@ table inet kiwiproxy {
   }
 }
 EOF
+state policy=default-drop
 fi
 
 # --------------------------------------------------------------- forwarder
@@ -122,6 +130,7 @@ for _ in $(seq 1 100); do
 done
 [ "$ready" = true ] || die "forwarder never listened on :${KF_FORWARDER_PORT}"
 log "forwarder: listening"
+state listener=on
 if [ -n "$KF_EXPOSE_PORT" ]; then
     ready=false
     for _ in $(seq 1 100); do
@@ -161,9 +170,15 @@ if [ "$KF_DNS_MODE" = resolver ]; then
         if python3 -c "$RESOLVER_PROBE" 2>/dev/null; then answered=true; break; fi
         sleep 0.5
     done
-    if [ "$answered" = true ]; then log "resolver: up"; else log "resolver: no answer yet; going on"; fi
+    # No answer is said, not passed over: a member could reach nothing by name.
+    if [ "$answered" = true ]; then
+        log "resolver: up"; state dns=up
+    else
+        log "resolver: no answer in 30s"; state dns=failed
+    fi
 else
     log "resolver: disabled (remote DNS at the proxy)"
+    state dns=remote
 fi
 
 # ------------------------------------------------------------- blocklists
@@ -199,7 +214,14 @@ cleanup() {
 }
 trap cleanup SIGTERM SIGINT
 
-log "ready — the namespace is sealed"
+if [ "$KF_UPSTREAM" = direct ] && [ -n "${KF_OPEN:-}" ]; then
+    log "ready — a direct exit: this machine's own connection, nothing sealed"
+elif [ "$KF_UPSTREAM" = direct ]; then
+    log "ready — the namespace is the tunnel's"
+else
+    log "ready — the namespace is sealed"
+fi
+state ready=1
 
 # Hold the namespace open, and die if either service dies so every member loses
 # its route rather than silently running without one.

@@ -23,8 +23,10 @@ from __future__ import annotations
 
 import contextlib
 import datetime as dt
+import fcntl
 import hashlib
 import subprocess
+import threading
 import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -456,22 +458,139 @@ def is_up(exit_id: str) -> bool:
     return podman.is_running(paths.gateway_name(exit_id))
 
 
-def wait_ready(name: str, timeout: float = 30.0) -> bool:
-    """Until the gateway says its namespace is sealed and its services listen."""
-    import time
+# ----------------------------------------------------------------- readiness
+# The gateway writes how far its start got to this file, one key=value a line:
+# policy (default-drop | tunnel | open), listener, dns (up | failed | remote),
+# ready. Read with podman exec: it is this container's own and does not rotate
+# away as a log does.
+READY_FILE = "/tmp/kf-ready"
+READY_TIMEOUT = 60.0  # one deadline for the required steps (the resolver alone waits 30 s)
+# A member may be between `up` and joining: reap leaves a gateway this young alone.
+REAP_GRACE = 120.0
+STARTED_LABEL = "kiwi-proxy.started"
+READINESS_UNKNOWN = (
+    "its readiness could not be read (an older gateway image, or podman busy); it is "
+    "used as it is, and the next start checks it"
+)
 
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        if not podman.is_running(name):
-            return False
+
+@dataclass(frozen=True)
+class Readiness:
+    """ready | starting | failed | stopped | unknown. `unknown` is not "failed":
+    nothing is torn down on it."""
+
+    state: str
+    policy: str | None = None
+    dns: str | None = None
+    why: str = ""
+
+
+def readiness(name: str) -> Readiness:
+    try:
+        st = podman.state(name)
+    except podman.PodmanError as exc:
+        return Readiness("unknown", why=str(exc))
+    if st != "running":
+        return Readiness("stopped", why=f"the gateway is {st}")
+    proc = podman.exec_(name, ["cat", READY_FILE], timeout=20)
+    if proc.returncode != 0:
+        # A gateway from an image before the file: its log line, as before.
         if READY_MARK in podman.logs(name, tail=200):
-            return True
+            return Readiness("ready", why="an older gateway image")
+        return Readiness("unknown", why="no readiness file and no ready line")
+    kv = dict(line.split("=", 1) for line in proc.stdout.splitlines() if "=" in line)
+    policy, dns_state = kv.get("policy"), kv.get("dns")
+    if dns_state == "failed":
+        return Readiness(
+            "failed", policy, dns_state, "its resolver did not answer: names do not resolve"
+        )
+    if kv.get("ready") == "1":
+        return Readiness("ready", policy, dns_state)
+    return Readiness("starting", policy, dns_state)
+
+
+def wait_until_ready(name: str, timeout: float = READY_TIMEOUT) -> Readiness:
+    """Until the gateway is ready, has failed or stopped, or the deadline: one
+    deadline for every required step."""
+    deadline = time.monotonic() + timeout
+    while True:
+        r = readiness(name)
+        if r.state in ("ready", "failed", "stopped") or time.monotonic() >= deadline:
+            return r
         time.sleep(0.2)
-    return False
+
+
+def wait_ready(name: str, timeout: float = 30.0) -> bool:
+    """Is the gateway ready within `timeout`? (Kept for callers of before 0.30.)"""
+    return wait_until_ready(name, timeout).state == "ready"
+
+
+# ------------------------------------------------------------------- one at a time
+_LOCKS: dict[str, threading.RLock] = {}
+_LOCKS_GUARD = threading.Lock()
+_HELD: dict[str, tuple[int, object]] = {}
+LOCK_WAIT = 180.0
+
+
+@contextlib.contextmanager
+def lifecycle(exit_id: str):
+    """One start, stop, release, reap or heal of an exit at a time — across
+    processes (a lock file) and threads (an RLock); reentrant within a call, so
+    up() may call down(). A consumer that must join before reap looks may hold
+    it across up() and joining."""
+    with _LOCKS_GUARD:
+        lock = _LOCKS.setdefault(exit_id, threading.RLock())
+    with lock:
+        depth, fh = _HELD.get(exit_id, (0, None))
+        if depth == 0:
+            lock_dir = paths.runtime_dir() / "locks"
+            lock_dir.mkdir(parents=True, exist_ok=True)
+            fh = open(lock_dir / f"{exit_id}.lock", "w")  # noqa: SIM115 - held across the yield
+            deadline = time.monotonic() + LOCK_WAIT
+            while True:
+                try:
+                    fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    if time.monotonic() >= deadline:
+                        fh.close()
+                        raise GatewayError(
+                            "another start or stop of this exit is still running; try again"
+                        ) from None
+                    time.sleep(0.1)
+        _HELD[exit_id] = (depth + 1, fh)
+        try:
+            yield
+        finally:
+            depth, fh = _HELD[exit_id]
+            if depth == 1:
+                fcntl.flock(fh, fcntl.LOCK_UN)
+                fh.close()
+                del _HELD[exit_id]
+            else:
+                _HELD[exit_id] = (depth - 1, fh)
+
+
+# --------------------------------------------------------------------- modes
+MODES = {
+    "sealed": "sealed: only its upstream is reachable",
+    "tunnel": "the VPN tunnel's own firewall: only the tunnel",
+    "direct": "direct: this machine's own connection, not sealed",
+}
+
+
+def mode(ex: Exit) -> str:
+    """sealed | tunnel | direct. (is_tunnel() stays true for both of the last two:
+    Kiwi Custodia leaves its tun2socks out for either.)"""
+    if ex.endpoint.direct:
+        return "direct"
+    return "tunnel" if tunnel_of(ex) else "sealed"
 
 
 def _running_dependents(name: str, ignore: tuple[str, ...] = ()) -> list[str]:
-    return [d for d in podman.dependents(name) if d not in ignore and podman.is_running(d)]
+    """Who is inside a gateway and running. A state podman does not answer raises
+    (PodmanError): an unknown member must not read as "nobody", which tears down."""
+    return [d for d in podman.dependents(name) if d not in ignore and podman.state(d) == "running"]
 
 
 def kept_as(member: str) -> str | None:
@@ -549,6 +668,30 @@ def up(
     keep: bool = False,
     measure: bool = True,
 ) -> Gateway:
+    """Bring the exit's gateway up, ready, or raise GatewayError. One at a time per
+    exit (lifecycle); see _up."""
+    with lifecycle(ex.id):
+        return _up(
+            ex,
+            password=password,
+            expose_password=expose_password,
+            labels=labels,
+            replace=replace,
+            keep=keep,
+            measure=measure,
+        )
+
+
+def _up(
+    ex: Exit,
+    *,
+    password: str | None = None,
+    expose_password: str | None = None,
+    labels: dict[str, str] | None = None,
+    replace: bool = False,
+    keep: bool = False,
+    measure: bool = True,
+) -> Gateway:
     """Bring the exit's gateway up, or hand back the one already running.
 
     Idempotent: a gateway running with the same settings is reused, so a browser
@@ -578,7 +721,14 @@ def up(
             and podman.labels(tunnel).get(paths.EXPOSE_LABEL, "") != wanted
         ):
             # The host port is published on the tunnel, which only a new tunnel
-            # changes: start the exit over.
+            # changes: start the exit over — not under anyone's feet.
+            users = _running_dependents(paths.gateway_name(ex.id))
+            if (users or held(ex.id)) and not replace:
+                who = ", ".join(users) if users else "kept up with `kiwi-proxy up`"
+                raise GatewayError(
+                    f"exit {ex.name!r}: its host port changed, which needs a new tunnel, and "
+                    f"it is in use ({who}); down it first, or replace it"
+                )
             down(ex.id)
             notes.append("the VPN tunnel was started again for the host SOCKS5 port")
         elif podman.exists(paths.gateway_name(ex.id)) and not podman.is_running(tunnel):
@@ -586,6 +736,11 @@ def up(
             # members have no route. A new tunnel is a new namespace; start over.
             down(ex.id)
             notes.append("the VPN tunnel had ended; its gateway was taken down first")
+    module = ex.endpoint.module
+    provider_was_up = True
+    if providers.manages(module):
+        with contextlib.suppress(Exception):
+            provider_was_up = providers.lease_alive(module, selection.lease_for(ex))
     pl = plan(ex, password, measure=measure)
     notes += pl.notes
     resolver_cfg = write_resolver_config(ex)
@@ -610,9 +765,25 @@ def up(
     if podman.is_running(spec.name):
         current = podman.labels(spec.name).get(paths.CONFIG_LABEL)
         if current == spec.labels[paths.CONFIG_LABEL] and not replace:
-            if image_pending(spec.name):
-                notes.append(IMAGE_PENDING)
-            return result(True, pl.info)
+            r = readiness(spec.name)
+            if r.state == "starting":
+                r = wait_until_ready(spec.name)
+            if r.state in ("ready", "unknown"):
+                if r.state == "unknown":
+                    notes.append(READINESS_UNKNOWN)
+                if image_pending(spec.name):
+                    notes.append(IMAGE_PENDING)
+                return result(True, pl.info)
+            # Running with these settings, but not working: start it over when
+            # nobody is in it, else say so.
+            users = _running_dependents(spec.name)
+            if users or held(ex.id):
+                who = ", ".join(users) if users else "kept up with `kiwi-proxy up`"
+                raise GatewayError(
+                    f"exit {ex.name!r}: its gateway is not working "
+                    f"({r.why or r.state}) and in use ({who}); down it, or replace it"
+                )
+            notes.append(f"started over a gateway that was not working ({r.why or r.state})")
         users = _running_dependents(spec.name)
         if (users or held(ex.id)) and not replace:
             who = ", ".join(users) if users else "kept up with `kiwi-proxy up`"
@@ -639,14 +810,29 @@ def up(
     # which must be removed before it"). They have no route without it anyway.
     for dep in podman.dependents(spec.name):
         _remove_member(dep)
+    spec.labels[STARTED_LABEL] = str(int(time.time()))  # not part of the config hash
     podman.start(spec)
     if not podman.is_running(spec.name):
         raise GatewayError(f"gateway failed to start:\n{podman.logs(spec.name)}")
-    if not wait_ready(spec.name):
-        logs = podman.logs(spec.name)
-        if not podman.is_running(spec.name):
+    r = wait_until_ready(spec.name)
+    if r.state != "ready":
+        # Not ready: no consumer joins it. What this start made goes again — the
+        # gateway, and the provider if this start started it — nothing else.
+        logs = podman.logs(spec.name) if r.state == "stopped" else ""
+        podman.rm(spec.name)
+        if not provider_was_up:
+            _release_provider(module, selection.lease_for(ex), exclude=spec.name)
+        if r.state == "stopped":
             raise GatewayError(f"gateway exited during start:\n{logs}")
-        notes.append("gateway did not report ready in time; continuing")
+        if r.state == "failed":
+            raise GatewayError(f"exit {ex.name!r}: {r.why}; the gateway was not kept")
+        if r.state == "unknown":
+            raise GatewayError(f"exit {ex.name!r}: could not tell whether it got ready ({r.why})")
+        got = ", ".join(f"{k}={v}" for k, v in (("policy", r.policy), ("dns", r.dns)) if v)
+        raise GatewayError(
+            f"exit {ex.name!r}: the gateway did not get ready in {READY_TIMEOUT:.0f}s"
+            + (f" (it got to {got})" if got else "")
+        )
     info = pl.info
     if info is None and measure:
         try:
@@ -683,6 +869,11 @@ def down(exit_id: str) -> None:
     """Tear the gateway down, whoever is using it: joined containers go first (they
     have no route without it), then the gateway, its secrets, and the provider if
     no other gateway still exits through it."""
+    with lifecycle(exit_id):
+        _down(exit_id)
+
+
+def _down(exit_id: str) -> None:
     unhold(exit_id)
     if not podman.available():
         return
@@ -713,10 +904,11 @@ def release(exit_id: str, *, ignore: tuple[str, ...] = ()) -> bool:
     This is what kiwi-fox calls when a browser window closes: a pentest tool on the
     same identity, or a `kiwi-proxy up` of it, keeps the exit alive."""
     name = paths.gateway_name(exit_id)
-    if held(exit_id) or _running_dependents(name, ignore):
-        return False
-    down(exit_id)
-    return True
+    with lifecycle(exit_id):
+        if held(exit_id) or _running_dependents(name, ignore):
+            return False
+        _down(exit_id)
+        return True
 
 
 # ------------------------------------------------------------------- measuring
@@ -951,36 +1143,41 @@ def heal() -> list[str]:
     for gw in running():
         if gw["state"] != "running" or not gw["module"] or not gw["exit_id"]:
             continue
-        module = gw["module"]
-        if not providers.manages(module):
-            continue
-        if providers.lease_alive(module, gw["lease"]):
-            continue
-        try:
-            ex = exits.load(gw["exit_id"])
-        except exits.ExitError:
-            continue
-        if podman.container_env(gw["name"], "KF_UPSTREAM") == "direct":
-            # A VPN exit: the gateway lived in the tunnel's namespace, which went
-            # with it. Fail closed; the next start brings a new tunnel.
-            down(gw["exit_id"])
-            healed.append(f"{gw['name']}: the VPN tunnel ended; taken down")
-            continue
-        pinned = podman.container_env(gw["name"], "KF_ENDPOINT_IP")
-        try:
-            prov, manifest = providers.load(module)
-            ctx = providers.context_for(module, manifest)
-            prov.down(ctx, lease=selection.lease_for(ex))
-            ep = _provider_up(prov, ctx, ex)
-        except providers.ProviderError as exc:
-            healed.append(f"{gw['name']}: {exc}")
-            continue
-        if pinned and ep.host != pinned:
-            down(gw["exit_id"])  # not the address the firewall permits: fail closed
-            healed.append(f"{gw['name']}: provider came back on {ep.host}, not {pinned}; torn down")
-            continue
-        healed.append(gw["name"])
+        with lifecycle(gw["exit_id"]):  # never beside a start or stop of the same exit
+            _heal_one(gw, healed)
     return healed
+
+
+def _heal_one(gw: dict, healed: list[str]) -> None:
+    module = gw["module"]
+    if not providers.manages(module):
+        return
+    if providers.lease_alive(module, gw["lease"]):
+        return
+    try:
+        ex = exits.load(gw["exit_id"])
+    except exits.ExitError:
+        return
+    if podman.container_env(gw["name"], "KF_UPSTREAM") == "direct":
+        # A VPN exit: the gateway lived in the tunnel's namespace, which went
+        # with it. Fail closed; the next start brings a new tunnel.
+        down(gw["exit_id"])
+        healed.append(f"{gw['name']}: the VPN tunnel ended; taken down")
+        return
+    pinned = podman.container_env(gw["name"], "KF_ENDPOINT_IP")
+    try:
+        prov, manifest = providers.load(module)
+        ctx = providers.context_for(module, manifest)
+        prov.down(ctx, lease=selection.lease_for(ex))
+        ep = _provider_up(prov, ctx, ex)
+    except providers.ProviderError as exc:
+        healed.append(f"{gw['name']}: {exc}")
+        return
+    if pinned and ep.host != pinned:
+        down(gw["exit_id"])  # not the address the firewall permits: fail closed
+        healed.append(f"{gw['name']}: provider came back on {ep.host}, not {pinned}; torn down")
+        return
+    healed.append(gw["name"])
 
 
 def reconcile() -> list[str]:
@@ -1016,9 +1213,29 @@ def reap() -> list[str]:
     for gw in running():
         if not gw["exit_id"]:
             continue
-        if gw["state"] != "running" or not (
-            held(gw["exit_id"]) or gw["expose"] or _running_dependents(gw["name"])
-        ):
-            down(gw["exit_id"])
+        with lifecycle(gw["exit_id"]):  # a start of it finishes first; then look again
+            try:
+                st = podman.state(gw["name"])
+                if st == "absent":
+                    continue
+                if st == "running" and (
+                    held(gw["exit_id"])
+                    or gw["expose"]
+                    or _running_dependents(gw["name"])
+                    or _just_started(gw["name"])
+                ):
+                    continue
+            except podman.PodmanError:
+                continue  # not known is not "unused"
+            _down(gw["exit_id"])
             cleaned.append(gw["name"])
     return cleaned + reconcile()
+
+
+def _just_started(name: str) -> bool:
+    """Started under REAP_GRACE ago: a consumer may be about to join it."""
+    started = podman.labels(name).get(STARTED_LABEL)
+    try:
+        return time.time() - int(started) < REAP_GRACE
+    except (TypeError, ValueError):
+        return False

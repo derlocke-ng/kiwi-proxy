@@ -11,7 +11,7 @@ import subprocess
 import pytest
 from test_providers import install_module
 
-from kiwi_proxy import dns, exits, gateway, paths, podman, providers
+from kiwi_proxy import dns, endpoint, exits, gateway, paths, podman, providers
 from kiwi_proxy.models import DnsConfig, Endpoint, Expose
 
 
@@ -53,12 +53,33 @@ class FakePodman:
         m.setattr(
             podman, "container_env", lambda n, k: self.containers.get(n, {}).get("env", {}).get(k)
         )
-        m.setattr(
-            podman,
-            "exec_",
-            lambda n, args, timeout=60: subprocess.CompletedProcess(
-                args, 0, stdout='{"ip": "198.51.100.7", "country_iso": "SE"}', stderr=""
-            ),
+        # What a gateway's readiness file says (see gateway.READY_FILE); a test
+        # changes it, or sets it to None for an image from before the file.
+        self.ready_text: str | None = "policy=default-drop\nlistener=on\ndns=up\nready=1\n"
+        self.ready_after = 0  # readiness reads before it says ready (a slow start)
+        m.setattr(podman, "exec_", self.exec_)
+        m.setattr(podman, "state", self.state)
+
+    def state(self, name):
+        c = self.containers.get(name)
+        if c is None:
+            return "absent"
+        if c.get("state_fails"):
+            raise podman.PodmanError("podman inspect timed out (fake)")
+        return "running" if c.get("running") else "stopped"
+
+    def exec_(self, name, args, timeout=60):
+        if args[:2] == ["cat", gateway.READY_FILE]:
+            if self.ready_text is None:
+                return subprocess.CompletedProcess(args, 1, stdout="", stderr="No such file")
+            if self.ready_after > 0:
+                self.ready_after -= 1
+                return subprocess.CompletedProcess(
+                    args, 0, stdout="policy=default-drop\n", stderr=""
+                )
+            return subprocess.CompletedProcess(args, 0, stdout=self.ready_text, stderr="")
+        return subprocess.CompletedProcess(
+            args, 0, stdout='{"ip": "198.51.100.7", "country_iso": "SE"}', stderr=""
         )
 
     def start(self, spec, **k):
@@ -521,8 +542,8 @@ def test_reap_does_not_take_a_failed_listing_for_an_empty_gateway(new_exit, fake
         raise podman.PodmanError("podman ps --all --quiet --no-trunc failed: timed out")
 
     monkeypatch.setattr(podman, "dependents", broken)
-    with pytest.raises(podman.PodmanError):
-        gateway.reap()
+    _age(fake)
+    assert gateway.reap() == [], "not known is not unused: that gateway is skipped"
     assert paths.gateway_name(ex.id) in fake.containers
     assert "kc-box-1" in fake.containers
 
@@ -607,7 +628,26 @@ def test_reap_tears_down_only_what_nobody_uses(new_exit, fake):
         gateway.up(ex)
     gateway.up(kept, keep=True)
     fake.join("kf-br-x", paths.gateway_name(used.id))
+    _age(fake)
     assert gateway.reap() == [paths.gateway_name(idle.id)]
+
+
+def _age(fake, seconds=gateway.REAP_GRACE + 1):
+    """Make every gateway look started `seconds` ago."""
+    import time
+
+    for c in fake.containers.values():
+        if gateway.STARTED_LABEL in c["labels"]:
+            c["labels"][gateway.STARTED_LABEL] = str(int(time.time() - seconds))
+
+
+def test_reap_leaves_a_gateway_just_started_for_its_consumer(new_exit, fake):
+    """A browser is between `up` and joining: the gateway has no member yet."""
+    ex = remote(new_exit)
+    gateway.up(ex)
+    assert gateway.reap() == []
+    _age(fake)
+    assert gateway.reap() == [paths.gateway_name(ex.id)]
 
 
 def test_running_lists_gateways_from_every_app(new_exit, fake):
@@ -856,3 +896,158 @@ def test_show_says_when_a_newer_gateway_image_waits(new_exit, fake, capsys):
     fake.image_id = "sha-2"
     assert cli.main(["show", ex.name]) == 0
     assert "older than the current gateway image" in capsys.readouterr().out
+
+
+# ------------------------------------------------------------------ readiness (G1)
+@pytest.fixture
+def quick(monkeypatch):
+    """Readiness deadlines in tenths of a second, so a test that waits for one
+    does not wait a minute."""
+    monkeypatch.setattr(gateway, "READY_TIMEOUT", 0.6)
+    monkeypatch.setattr(gateway.time, "sleep", lambda s: None)
+
+
+def test_a_slow_start_is_waited_for(new_exit, fake, quick):
+    ex = remote(new_exit)
+    fake.ready_after = 3  # three reads say only "policy=…"
+    gw = gateway.up(ex)
+    assert not gw.reused and fake.containers[gw.name]["running"]
+
+
+def test_a_start_that_never_gets_ready_is_an_error_and_is_removed(
+    new_exit, fake, quick, monkeypatch
+):
+    ex = remote(new_exit)
+    fake.ready_text = "policy=default-drop\nlistener=on\n"  # never ready
+    ticks = iter(range(10_000))
+    monkeypatch.setattr(gateway.time, "monotonic", lambda: next(ticks))
+    with pytest.raises(gateway.GatewayError, match="did not get ready.*policy=default-drop"):
+        gateway.up(ex)
+    assert paths.gateway_name(ex.id) not in fake.containers, "no consumer can join it"
+
+
+def test_a_resolver_that_does_not_answer_is_said_and_the_gateway_not_kept(new_exit, fake, quick):
+    ex = remote(new_exit)
+    fake.ready_text = "policy=default-drop\nlistener=on\ndns=failed\n"
+    with pytest.raises(gateway.GatewayError, match="resolver did not answer"):
+        gateway.up(ex)
+    assert paths.gateway_name(ex.id) not in fake.containers
+
+
+def test_remote_dns_needs_no_resolver(new_exit, fake, quick):
+    ex = remote(new_exit)
+    fake.ready_text = "policy=default-drop\nlistener=on\ndns=remote\nready=1\n"
+    assert gateway.readiness(gateway.up(ex).name).state == "ready"
+
+
+def test_a_gateway_from_an_image_before_the_file_still_counts_by_its_line(new_exit, fake, quick):
+    ex = remote(new_exit)
+    fake.ready_text = None  # no /tmp/kf-ready: the log's ready line, as before
+    gw = gateway.up(ex)
+    assert gateway.readiness(gw.name).state == "ready"
+
+
+def test_reuse_checks_readiness_and_starts_over_a_broken_idle_gateway(new_exit, fake, quick):
+    ex = remote(new_exit)
+    gateway.up(ex)
+    fake.ready_text = "policy=default-drop\nlistener=on\ndns=failed\n"  # the resolver died
+    with pytest.raises(gateway.GatewayError, match="resolver did not answer"):
+        gateway.up(ex)  # started over, and the new one fails the same way: said, not reused
+    fake.ready_text = "policy=default-drop\nlistener=on\ndns=up\nready=1\n"
+    again = gateway.up(ex)
+    assert not again.reused
+
+
+def test_a_broken_gateway_someone_is_in_is_not_started_over_under_them(new_exit, fake, quick):
+    ex = remote(new_exit)
+    gw = gateway.up(ex)
+    fake.join("kf-br-x", gw.name)
+    fake.ready_text = "policy=default-drop\nlistener=on\ndns=failed\n"
+    with pytest.raises(gateway.GatewayError, match="not working.*in use \\(kf-br-x\\)"):
+        gateway.up(ex)
+    assert "kf-br-x" in fake.containers and fake.started.count(gw.name) == 1
+
+
+def test_readiness_that_cannot_be_read_never_tears_down(new_exit, fake, quick, monkeypatch):
+    ex = remote(new_exit)
+    gw = gateway.up(ex)
+    fake.join("kf-br-x", gw.name)
+    fake.containers["kf-br-x"]["state_fails"] = True  # podman does not answer about it
+    with pytest.raises(podman.PodmanError):
+        gateway.release(ex.id)
+    assert gw.name in fake.containers and "kf-br-x" in fake.containers
+    fake.containers["kf-br-x"]["state_fails"] = False
+    fake.ready_text = None
+    monkeypatch.setattr(podman, "logs", lambda n, tail=50: "")  # no ready line either
+    again = gateway.up(ex)
+    assert again.reused and gateway.READINESS_UNKNOWN in again.notes
+
+
+def test_two_callers_at_once_start_one_gateway(new_exit, fake, quick):
+    import threading
+
+    ex = remote(new_exit)
+    results, errors = [], []
+
+    def call():
+        try:
+            results.append(gateway.up(ex))
+        except Exception as exc:  # noqa: BLE001 - collected for the assert
+            errors.append(exc)
+
+    threads = [threading.Thread(target=call) for _ in range(4)]
+    for th in threads:
+        th.start()
+    for th in threads:
+        th.join()
+    assert not errors and fake.started.count(paths.gateway_name(ex.id)) == 1
+    assert sorted(r.reused for r in results) == [False, True, True, True]
+
+
+def test_a_failed_start_releases_only_a_provider_it_started(new_exit, fake, quick):
+    install_module()
+    first = remote(new_exit, module="faketor", lease="de", port=9050)
+    gateway.up(first, measure=False)
+    prov = paths.provider_container_name("faketor", "de")
+    second = first.model_copy(update={"id": "bbbbbbbb-0000-0000-0000-000000000000", "name": "two"})
+    fake.ready_text = "policy=default-drop\nlistener=on\ndns=failed\n"
+    with pytest.raises(gateway.GatewayError):
+        gateway.up(second, measure=False)
+    assert prov in fake.containers, "the provider was up before, for another exit: it stays"
+    assert paths.gateway_name(second.id) not in fake.containers
+
+
+def test_a_vpn_host_port_change_does_not_restart_a_tunnel_in_use(new_exit, fake, stamps, quick):
+    install_vpn_module()
+    ex = new_exit(module="fakevpn", lease="x1", port=0)
+    ex.expose = Expose(port=1091)
+    exits.save(ex)
+    gw = gateway.up(ex, measure=False)
+    tunnel = paths.provider_container_name("fakevpn", "x1")
+    fake.containers[tunnel]["labels"][paths.EXPOSE_LABEL] = "127.0.0.1:1091"
+    fake.join("kf-br-x", gw.name)
+    ex.expose = Expose(port=1092)
+    exits.save(ex)
+    with pytest.raises(gateway.GatewayError, match="host port changed.*in use"):
+        gateway.up(ex, measure=False)
+    assert "kf-br-x" in fake.containers and fake.started.count(tunnel) == 1
+    assert gateway.up(ex, measure=False, replace=True).notes  # asked for: it restarts
+
+
+def test_the_mode_says_sealed_tunnel_or_direct(new_exit, fake):
+    install_vpn_module()
+    assert gateway.mode(remote(new_exit)) == "sealed"
+    assert gateway.mode(new_exit(module="fakevpn", lease="x1", port=0)) == "tunnel"
+    direct = remote(new_exit)
+    direct.endpoint = endpoint.parse("direct")[0]
+    assert gateway.mode(direct) == "direct"
+    assert gateway.is_tunnel(direct), "Kiwi Custodia still leaves its tun2socks out"
+
+
+def test_show_says_the_mode(new_exit, fake, capsys):
+    from kiwi_proxy import cli
+
+    ex = remote(new_exit)
+    exits.save(ex)
+    assert cli.main(["show", ex.name]) == 0
+    assert "mode      sealed: only its upstream is reachable" in capsys.readouterr().out
