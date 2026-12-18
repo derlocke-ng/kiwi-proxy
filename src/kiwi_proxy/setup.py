@@ -104,6 +104,8 @@ def run(progress: Progress | None = None) -> list[str]:
     try:
         dns.sync_stamps()
         steps.append(f"dns: {len(dns.load_stamps())} resolver stamps")
+    except dns.StampsIncomplete as exc:
+        steps.append(f"dns: {len(exc.cached)} resolver stamps ({exc})")
     except Exception as exc:  # noqa: BLE001
         steps.append(f"dns stamps: failed ({exc})")
 

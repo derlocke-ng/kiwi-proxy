@@ -790,7 +790,12 @@ def cmd_storage(a: argparse.Namespace) -> int:
 
 def cmd_dns(a: argparse.Namespace) -> int:
     if a.dns_cmd == "sync":
-        found = dns.sync_stamps()
+        try:
+            found = dns.sync_stamps()
+        except dns.StampsIncomplete as exc:
+            _p(f"{len(exc.cached)} resolver stamps cached")
+            print(f"kiwi-proxy: {exc}", file=sys.stderr)
+            return 0
         _p(f"{len(found)} resolver stamps cached")
         return 0
     # Every list an exit uses, not only the default: the daily timer runs this

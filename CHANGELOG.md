@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **A resolver the published list dropped no longer breaks the others.**
+  Mullvad's DoH resolver is gone from the DNSCrypt resolver list (December
+  2026). `dns sync` and `setup` now cache every stamp the list still has and
+  keep the old stamp of one it dropped; they say which. An exit whose
+  services include one without a stamp uses the others, and fails only when
+  none is left. (The unreleased stamps check from D1 had written nothing at
+  all in that case.)
+
 - **The gateway image is published only for a verified release:**
   `images.yml` runs `.github/verify-tag.sh` (signed tag, manifest version,
   the tag's own commit) in a job without package rights; only after it passes
