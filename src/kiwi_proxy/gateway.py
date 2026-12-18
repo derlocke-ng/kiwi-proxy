@@ -25,6 +25,7 @@ import contextlib
 import datetime as dt
 import fcntl
 import hashlib
+import os
 import subprocess
 import threading
 import time
@@ -138,24 +139,43 @@ def write_expose_credentials(ex: Exit, password: str | None = None) -> str | Non
 
 def blocklist_in_gateway(ex: Exit) -> str:
     """This exit's merged list, as the gateway sees it (the directory is mounted,
-    not the file, so a daily update's atomic replace reaches running gateways)."""
-    dns.merged_blocklist(ex.dns.blocklists)  # make sure the file exists before it is mounted
+    not the file, so a daily update's atomic replace reaches running gateways).
+    Only the path: prepare_dns makes the file."""
     return f"/blocklist/{dns.merged_name(ex.dns.blocklists)}"
+
+
+def _write_if_changed(path: Path, text: str) -> Path:
+    """Leave a file alone when it already says this: a reused gateway's config
+    keeps its time, and nothing is written for nothing."""
+    with contextlib.suppress(OSError):
+        if path.read_text() == text:
+            return path
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    tmp.write_text(text)
+    tmp.replace(path)
+    return path
+
+
+def prepare_dns(ex: Exit) -> tuple[Path | None, Path | None]:
+    """Everything DNS a gateway start needs, each made once: the merged list
+    (only if a list changed), the resolver's config and the joined containers'
+    resolv.conf (only if they would read differently)."""
+    if ex.dns.blocklists:
+        dns.merged_blocklist(ex.dns.blocklists)
+    return write_resolver_config(ex), write_resolv_conf(ex)
 
 
 def write_resolver_config(ex: Exit) -> Path | None:
     if ex.dns.mode != "resolver":
         return None
-    dns.merged_blocklist(ex.dns.blocklists)
     cfg = dns.toml_config(
         ex.dns.services,
         blocklist=blocklist_in_gateway(ex),
         forwarder="127.0.0.1",
         forwarder_port=FORWARDER_PORT,
     )
-    path = paths.exit_runtime_dir(ex.id) / "dnscrypt-proxy.toml"
-    path.write_text(cfg)
-    return path
+    return _write_if_changed(paths.exit_runtime_dir(ex.id) / "dnscrypt-proxy.toml", cfg)
 
 
 def write_resolv_conf(ex: Exit) -> Path | None:
@@ -164,9 +184,10 @@ def write_resolv_conf(ex: Exit) -> Path | None:
     because --dns cannot be combined with --network container:."""
     if ex.dns.mode != "resolver":
         return None
-    path = paths.exit_runtime_dir(ex.id) / "resolv.conf"
-    path.write_text(f"nameserver {dns.LISTEN_ADDR}\noptions edns0 trust-ad\n")
-    return path
+    return _write_if_changed(
+        paths.exit_runtime_dir(ex.id) / "resolv.conf",
+        f"nameserver {dns.LISTEN_ADDR}\noptions edns0 trust-ad\n",
+    )
 
 
 # -------------------------------------------------------------------- specs
@@ -749,8 +770,7 @@ def _up(
             provider_was_up = providers.lease_alive(module, selection.lease_for(ex))
     pl = plan(ex, password, measure=measure)
     notes += pl.notes
-    resolver_cfg = write_resolver_config(ex)
-    resolv = write_resolv_conf(ex)
+    resolver_cfg, resolv = prepare_dns(ex)
     spec = gateway_spec(ex, pl.ip, endpoint_port=pl.port, network=pl.network, labels=labels)
     spec.labels[paths.CONFIG_LABEL] = config_hash(spec, resolver_cfg)
     # The same without a host port: a gateway running with a port lent for a

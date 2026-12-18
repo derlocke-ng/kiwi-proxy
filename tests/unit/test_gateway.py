@@ -732,8 +732,8 @@ def test_exits_with_different_lists_get_their_own_merged_file(new_exit, monkeypa
     (d / "oisd-nsfw.txt").write_text("nsfw.example\n")
     a = new_exit()
     b = new_exit(dns=DnsConfig(blocklists=["oisd-big", "oisd-nsfw"]))
-    gateway.write_resolver_config(a)
-    gateway.write_resolver_config(b)
+    gateway.prepare_dns(a)
+    gateway.prepare_dns(b)
     assert (d / "blocked-names.txt").read_text() == "big.example\n"  # the default keeps its name
     both = d / "blocked-names-oisd-big+oisd-nsfw.txt"
     assert both.read_text() == "big.example\nnsfw.example\n"

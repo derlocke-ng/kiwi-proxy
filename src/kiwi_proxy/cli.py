@@ -432,6 +432,8 @@ def cmd_show(a: argparse.Namespace) -> int:
             f"  socks     {ex.socks_auth} (clients' own SOCKS auth goes upstream behind the exit token)"
         )
     adblock = ", ".join(ex.dns.blocklists) if ex.dns.blocklists else "off"
+    if missing := dns.missing_lists(ex.dns.blocklists):
+        adblock += f" ({', '.join(missing)} not downloaded yet: kiwi-proxy dns update)"
     via = "the exit" if ex.dns.mode == "remote" else ", ".join(ex.dns.services) + " (the fastest)"
     _p(f"  dns       {ex.dns.mode} via {via} · ad-blocking {adblock}")
     if ex.expose:

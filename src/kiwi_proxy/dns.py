@@ -11,8 +11,14 @@ namespace whose only route is a proxy.
 
 from __future__ import annotations
 
+import contextlib
+import fcntl
+import json
+import os
 import re
+import tempfile
 import urllib.request
+from collections.abc import Iterator
 from pathlib import Path
 
 from . import paths
@@ -56,7 +62,10 @@ _STAMP = re.compile(r"^(sdns://\S+)\s*$")
 def fetch_stamps(timeout: int = 30) -> dict[str, str]:
     """name -> sdns:// stamp, parsed from the published resolver list."""
     with urllib.request.urlopen(RESOLVERS_URL, timeout=timeout) as resp:  # noqa: S310
-        text = resp.read().decode("utf-8", "replace")
+        raw = resp.read(MAX_STAMPS_BYTES + 1)
+    if len(raw) > MAX_STAMPS_BYTES:
+        raise RuntimeError("the resolver list is far bigger than it should be")
+    text = raw.decode("utf-8", "replace")
     stamps: dict[str, str] = {}
     current: str | None = None
     for line in text.splitlines():
@@ -67,15 +76,55 @@ def fetch_stamps(timeout: int = 30) -> dict[str, str]:
     return stamps
 
 
+# A list bigger than this is not a list: stop reading rather than fill the disk.
+MAX_LIST_BYTES = 256 * 1024 * 1024
+MAX_STAMPS_BYTES = 8 * 1024 * 1024
+
+
+@contextlib.contextmanager
+def _locked(name: str) -> Iterator[None]:
+    """One writer per file at a time, across processes: the daily timer and a
+    `dns update` by hand never interleave."""
+    d = paths.blocklists_dir() / ".locks"
+    d.mkdir(parents=True, exist_ok=True)
+    with open(d / f"{name}.lock", "a") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(fh, fcntl.LOCK_UN)
+
+
+def _replace(dest: Path, write) -> None:
+    """Write through a unique temporary file beside `dest`, then one rename: a
+    reader sees the old file or the new one, never half of either."""
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=dest.parent, prefix=f".{dest.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            write(fh)
+        os.chmod(tmp, 0o644)  # the gateway's user reads it through the mount
+        os.replace(tmp, dest)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+
+
 def sync_stamps() -> dict[str, str]:
-    """Cache the stamps we care about next to the blocklists."""
+    """Cache the stamps we care about next to the blocklists. The cached file is
+    replaced only when every stamp is there; otherwise the old one stays."""
     wanted = set(UPSTREAMS.values())
     found = {k: v for k, v in fetch_stamps().items() if k in wanted}
     missing = wanted - set(found)
-    out = paths.blocklists_dir() / "stamps.txt"
-    out.write_text("".join(f"{k} {v}\n" for k, v in sorted(found.items())))
     if missing:
-        raise RuntimeError(f"no stamp found for {sorted(missing)}; resolver list changed?")
+        raise RuntimeError(
+            f"no stamp found for {sorted(missing)}; resolver list changed? "
+            "(the cached stamps were kept)"
+        )
+    out = paths.blocklists_dir() / "stamps.txt"
+    text = "".join(f"{k} {v}\n" for k, v in sorted(found.items())).encode()
+    with _locked("stamps"):
+        _replace(out, lambda fh: fh.write(text))
     return found
 
 
@@ -91,14 +140,29 @@ def fetch_blocklist(name: str, timeout: int = 120) -> Path:
     if not url:
         raise KeyError(f"unknown blocklist {name!r}")
     dest = paths.blocklists_dir() / f"{name}.txt"
-    tmp = dest.with_suffix(".tmp")
-    with urllib.request.urlopen(url, timeout=timeout) as resp:  # noqa: S310
-        tmp.write_bytes(resp.read())
-    if tmp.stat().st_size < 1024:
-        tmp.unlink(missing_ok=True)
-        raise RuntimeError(f"blocklist {name} came back suspiciously small")
-    tmp.replace(dest)
+
+    def stream(fh) -> None:
+        size = 0
+        with urllib.request.urlopen(url, timeout=timeout) as resp:  # noqa: S310
+            while chunk := resp.read(1 << 20):
+                size += len(chunk)
+                if size > MAX_LIST_BYTES:
+                    raise RuntimeError(f"blocklist {name} is over {MAX_LIST_BYTES >> 20} MB")
+                fh.write(chunk)
+        if size < 1024:
+            raise RuntimeError(f"blocklist {name} came back suspiciously small")
+
+    # Streamed to a temporary file; a download that fails or is cut short
+    # leaves the last good copy in place.
+    with _locked(name):
+        _replace(dest, stream)
     return dest
+
+
+def missing_lists(names: list[str]) -> list[str]:
+    """Lists an exit asks for that have not been downloaded: filtering wanted but
+    not happening, which is not the same as filtering switched off."""
+    return [n for n in names if not (paths.blocklists_dir() / f"{n}.txt").exists()]
 
 
 DEFAULT_BLOCKLISTS = ["oisd-big"]
@@ -114,27 +178,51 @@ def merged_name(names: list[str]) -> str:
     return "blocked-names-" + ("+".join(key) if key else "none") + ".txt"
 
 
+def _sources(names: list[str]) -> str:
+    """What a merged file was made from: each list's size and change time, or
+    that it was missing. Equal means the merge would come out the same."""
+    out = []
+    for name in names:
+        try:
+            st = (paths.blocklists_dir() / f"{name}.txt").stat()
+            out.append([name, st.st_size, st.st_mtime_ns])
+        except OSError:
+            out.append([name, None, None])
+    return json.dumps(out)
+
+
+MERGES = 0  # how many merges ran in this process (tests and measurements)
+
+
 def merged_blocklist(names: list[str]) -> Path:
     """One file per set of lists for the container to read, replaced atomically
-    so a gateway reading it mid-update never sees half a list."""
+    so a gateway reading it mid-update never sees half a list. Merged only when
+    a list changed since the last merge: starting a gateway reuses the file."""
+    global MERGES
     out = paths.blocklists_dir() / merged_name(names)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    seen: set[str] = set()
-    lines: list[str] = []
-    for name in names:
-        path = paths.blocklists_dir() / f"{name}.txt"
-        if not path.exists():
-            continue
-        for raw in path.read_text(errors="replace").splitlines():
-            entry = raw.strip()
-            if not entry or entry.startswith(("#", "!")):
+    sig_file = out.with_name(f".{out.name}.sources")
+    with _locked(out.name):
+        sources = _sources(names)
+        with contextlib.suppress(OSError):
+            if out.exists() and sig_file.read_text() == sources:
+                return out
+        seen: set[str] = set()
+        lines: list[str] = []
+        for name in names:
+            path = paths.blocklists_dir() / f"{name}.txt"
+            if not path.exists():
                 continue
-            if entry not in seen:
-                seen.add(entry)
-                lines.append(entry)
-    tmp = out.with_suffix(".tmp")
-    tmp.write_text("\n".join(lines) + "\n")
-    tmp.replace(out)
+            for raw in path.read_text(errors="replace").splitlines():
+                entry = raw.strip()
+                if not entry or entry.startswith(("#", "!")):
+                    continue
+                if entry not in seen:
+                    seen.add(entry)
+                    lines.append(entry)
+        data = ("\n".join(lines) + "\n").encode()
+        _replace(out, lambda fh: fh.write(data))
+        _replace(sig_file, lambda fh: fh.write(sources.encode()))
+        MERGES += 1
     return out
 
 

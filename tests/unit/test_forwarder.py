@@ -491,7 +491,35 @@ def test_blocklist_follows_the_file(tmp_path, monkeypatch):
     (tmp_path / "blocked-names.txt").write_text("other.example\n")
     os.utime(tmp_path / "blocked-names.txt", (1, 1))  # a different mtime, whatever the clock
     monkeypatch.setattr(fwd.Blocklist, "RECHECK", 0.0)
+    bl.blocks("anything.example")  # notices the change, loads it on a thread
+    bl._loading.join(5)
     assert bl.blocks("other.example") and not bl.blocks("ads.example")
+
+
+def test_a_changed_list_is_read_off_the_event_loop(tmp_path, monkeypatch):
+    import os
+    import threading
+
+    bl = _blocklist(tmp_path)
+    (tmp_path / "blocked-names.txt").write_text("other.example\n")
+    os.utime(tmp_path / "blocked-names.txt", (1, 1))
+    monkeypatch.setattr(fwd.Blocklist, "RECHECK", 0.0)
+    gate, loaded_on = threading.Event(), []
+    real = fwd.Blocklist._load
+
+    def slow(self, mtime):
+        loaded_on.append(threading.current_thread())
+        gate.wait(5)
+        real(self, mtime)
+
+    monkeypatch.setattr(fwd.Blocklist, "_load", slow)
+    # The caller is answered at once, from the old entries, while the new ones load.
+    assert bl.blocks("ads.example") and not bl.blocks("other.example")
+    assert loaded_on and loaded_on[0] is not threading.current_thread()
+    assert len(loaded_on) == 1, "one load at a time"
+    gate.set()
+    bl._loading.join(5)
+    assert bl.blocks("other.example")
 
 
 def test_a_missing_blocklist_blocks_nothing(tmp_path):

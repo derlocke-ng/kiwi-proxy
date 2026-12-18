@@ -49,6 +49,7 @@ import re
 import socket
 import struct
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -163,9 +164,13 @@ class Blocklist:
         self.entries: set[str] = set()
         self._mtime: float | None = None
         self._checked = float("-inf")
-        self.refresh(force=True)
+        self._loading: threading.Thread | None = None
+        self.refresh(force=True)  # at start, before any client: read it here
 
     def refresh(self, *, force: bool = False) -> None:
+        """A changed file is read on a thread, not on the event loop: 200,000
+        names take a tenth of a second, which would stall every connection. The
+        old entries answer until the new ones are in."""
         now = time.monotonic()
         if not force and now - self._checked < self.RECHECK:
             return
@@ -176,6 +181,13 @@ class Blocklist:
             return
         if mtime == self._mtime:
             return
+        if force:
+            self._load(mtime)
+        elif self._loading is None or not self._loading.is_alive():
+            self._loading = threading.Thread(target=self._load, args=(mtime,), daemon=True)
+            self._loading.start()
+
+    def _load(self, mtime: float) -> None:
         entries = set()
         try:
             for raw in self.path.read_text(errors="replace").splitlines():
@@ -184,7 +196,7 @@ class Blocklist:
                     entries.add(entry.removeprefix("*."))
         except OSError:
             return
-        self.entries, self._mtime = entries, mtime
+        self.entries, self._mtime = entries, mtime  # one assignment each: readers see old or new
         LOG.info("blocklist: %d names from %s", len(entries), self.path)
 
     def blocks(self, name: str) -> bool:

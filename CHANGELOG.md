@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- **Starting a gateway merges the ad-block lists once, and only when a list
+  changed** (it was three times per start). A gateway that is reused rewrites
+  none of its DNS files. 220,000 names: one merge in about 70 ms, a reuse in
+  under a millisecond.
+- **List downloads keep the last good copy:** streamed to a temporary file,
+  stopped at 256 MB, one writer per list at a time (timer or by hand), and
+  replaced only when complete. Resolver stamps are replaced only when every
+  one is in the new list.
+- `show` tells a list that isn't downloaded yet from ad-blocking switched off.
+- The gateway's forwarder reads an updated list on a thread; connections are
+  answered from the old list until the new one is in.
+
 - **Upstream passwords without the command line:** `add`, `set --endpoint` and
   `test` take `--ask-password` (asked, unechoed) or `--password-stdin`. A
   password in the endpoint still works. Two options reading stdin at once are
