@@ -27,6 +27,7 @@ import fcntl
 import hashlib
 import os
 import subprocess
+import tempfile
 import threading
 import time
 from dataclasses import asdict, dataclass, field
@@ -151,9 +152,15 @@ def _write_if_changed(path: Path, text: str) -> Path:
         if path.read_text() == text:
             return path
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-    tmp.write_text(text)
-    tmp.replace(path)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w") as f:
+            f.write(text)
+        os.chmod(tmp, 0o644)  # mounted read-only into the gateway, as before
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
     return path
 
 
@@ -482,6 +489,22 @@ def held(exit_id: str) -> bool:
 
 def is_up(exit_id: str) -> bool:
     return podman.is_running(paths.gateway_name(exit_id))
+
+
+def up_ids() -> set[str]:
+    """The exits whose gateway runs, from one podman query: what `list` shows
+    for many exits at once. Only containers that carry a gateway's labels and
+    its name count. No podman here: nothing is up. podman failing: PodmanError,
+    which is not the same as nothing running."""
+    if not podman.available():
+        return set()
+    out = set()
+    for c in podman.ps(labels={paths.ROLE_LABEL: "gateway"}):
+        exit_id = (c.get("Labels") or {}).get(paths.EXIT_LABEL)
+        names = c.get("Names") or []
+        if exit_id and paths.gateway_name(exit_id) in names and c.get("State") == "running":
+            out.add(exit_id)
+    return out
 
 
 # ----------------------------------------------------------------- readiness

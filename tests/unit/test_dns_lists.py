@@ -91,6 +91,7 @@ def test_remote_mode_still_gets_its_list(lists, new_exit):
     assert (lists / "blocked-names.txt").exists()
 
 
+@pytest.mark.filterwarnings("error::pytest.PytestUnhandledThreadExceptionWarning")
 def test_concurrent_starts_merge_once(lists, new_exit):
     ex = new_exit()
     before = _merges()
