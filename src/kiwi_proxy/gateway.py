@@ -377,6 +377,19 @@ def tunnel_of(ex: Exit) -> str | None:
     return providers.container_of(module, selection.lease_for(ex))
 
 
+def holder_of(ex: Exit) -> str | None:
+    """The container that owns a tunnel exit's namespace (kiwi-proxy 0.31+),
+    which the tunnel and the gateway join; None for other exits."""
+    if tunnel_of(ex) is None:
+        return None
+    module = ex.endpoint.module
+    try:
+        prov, manifest = providers.load(module)
+    except providers.ProviderError:
+        return None
+    return providers.context_for(module, manifest).holder_name(selection.lease_for(ex))
+
+
 def is_tunnel(ex: Exit) -> bool:
     """Does this exit's namespace route through a tunnel (TCP and UDP), so a member
     needs no SOCKS5 to reach anything? Kiwi Custodia leaves its tun2socks out then."""
@@ -436,10 +449,15 @@ def ensure_provider(ex: Exit) -> EndpointPlan:
         notes = [f"provider {module}: tunnel up in {name}{lease}"]
         if note := podman.labels(name).get(paths.NOTE_LABEL):
             notes.append(f"tunnel: {note}")
+        # The gateway joins the namespace's holder, not the tunnel: a tunnel that
+        # dies is started again into it, and the gateway stays.
+        owner = ctx.holder_name(selection.lease_for(ex))
+        if not podman.exists(owner):
+            owner = name  # a module from before holders
         return EndpointPlan(
             ip="",
             port=0,
-            network=f"container:{name}",
+            network=f"container:{owner}",
             info=None,
             notes=notes,
         )
@@ -814,10 +832,9 @@ def _up(
                 f"exit {ex.name!r}: a VPN exit resolves names itself (DNS: resolver)"
             )
         wanted = ex.expose.address if ex.expose else ""
-        if (
-            podman.is_running(tunnel)
-            and podman.labels(tunnel).get(paths.EXPOSE_LABEL, "") != wanted
-        ):
+        holder = holder_of(ex)
+        owner = holder if holder and podman.exists(holder) else tunnel  # who publishes the port
+        if podman.is_running(owner) and podman.labels(owner).get(paths.EXPOSE_LABEL, "") != wanted:
             # The host port is published on the tunnel, which only a new tunnel
             # changes: start the exit over — not under anyone's feet.
             users = _running_dependents(paths.gateway_name(ex.id))
@@ -829,9 +846,11 @@ def _up(
                 )
             down(ex.id)
             notes.append("the VPN tunnel was started again for the host SOCKS5 port")
-        elif podman.exists(paths.gateway_name(ex.id)) and not podman.is_running(tunnel):
-            # Its namespace was the tunnel's, which is gone: the gateway and its
-            # members have no route. A new tunnel is a new namespace; start over.
+        elif podman.exists(paths.gateway_name(ex.id)) and not podman.is_running(owner):
+            # The namespace's owner is gone (the tunnel, for an exit started before
+            # 0.31; else its holder): the gateway and its members have no route. A
+            # new namespace means starting over. A holder still up with its tunnel
+            # dead is not that: the start below brings the tunnel back into it.
             down(ex.id)
             notes.append("the VPN tunnel had ended; its gateway was taken down first")
     module = ex.endpoint.module
@@ -1260,6 +1279,51 @@ def heal() -> list[str]:
     return healed
 
 
+def maintain() -> list[str]:
+    """What a running exit needs before it fails: a module's `tunnel_due(ctx,
+    lease)` says a tunnel wants a fresh start (vpn: a Riseup certificate within a
+    week of its end), and the tunnel is started again inside its namespace's
+    holder — the gateway and its members stay, and the start renews what it
+    must. Run daily by the timer (`kiwi-proxy maintain`). Returns what it did or
+    could not do, one line each."""
+    done: list[str] = []
+    for gw in running():
+        if gw["state"] != "running" or not gw["module"] or not gw["exit_id"]:
+            continue
+        module = gw["module"]
+        try:
+            prov, manifest = providers.load(module)
+        except providers.ProviderError:
+            continue
+        due = getattr(prov, "tunnel_due", None)
+        if not callable(due) or manifest.joins != "tunnel":
+            continue
+        ctx = providers.context_for(module, manifest)
+        try:
+            why = due(ctx, gw["lease"])
+        except Exception:  # noqa: BLE001 - a daily look, not a command
+            continue
+        if not why:
+            continue
+        try:
+            ex = exits.load(gw["exit_id"])
+        except exits.ExitError:
+            continue
+        holder = ctx.holder_name(selection.lease_for(ex))
+        if not podman.is_running(holder):
+            done.append(f"{ex.name}: {why}; restart the exit to renew it (started before 0.31)")
+            continue
+        with lifecycle(ex.id):
+            podman.rm(ctx.container_name(selection.lease_for(ex)))
+            try:
+                _provider_up(prov, ctx, ex)
+            except providers.ProviderError as exc:
+                done.append(f"{ex.name}: {why}; the tunnel did not come back: {exc}")
+                continue
+        done.append(f"{ex.name}: {why}; tunnel started again, renewed")
+    return done
+
+
 def _heal_one(gw: dict, healed: list[str]) -> None:
     module = gw["module"]
     if not providers.manages(module):
@@ -1271,8 +1335,21 @@ def _heal_one(gw: dict, healed: list[str]) -> None:
     except exits.ExitError:
         return
     if podman.container_env(gw["name"], "KF_UPSTREAM") == "direct":
-        # A VPN exit: the gateway lived in the tunnel's namespace, which went
-        # with it. Fail closed; the next start brings a new tunnel.
+        holder = holder_of(ex)
+        if holder and podman.is_running(holder):
+            # The namespace lives on in its holder, and with it the tunnel's
+            # firewall: nothing left while the tunnel was down. A new tunnel joins
+            # the same namespace; the gateway and its members stay.
+            try:
+                prov, manifest = providers.load(module)
+                _provider_up(prov, providers.context_for(module, manifest), ex)
+            except providers.ProviderError as exc:
+                healed.append(f"{gw['name']}: the VPN tunnel did not come back: {exc}")
+                return
+            healed.append(f"{gw['name']}: the VPN tunnel came back")
+            return
+        # Started before 0.31: the gateway lived in the tunnel's own namespace,
+        # which went with it. Fail closed; the next start brings a new tunnel.
         down(gw["exit_id"])
         healed.append(f"{gw['name']}: the VPN tunnel ended; taken down")
         return

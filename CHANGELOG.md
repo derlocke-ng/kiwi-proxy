@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- **VPN exits come back by themselves.** A tunnel exit's network namespace now
+  belongs to a small holder container; the tunnel (Gluetun) and the gateway
+  join it. When the tunnel dies, its firewall rules stay in the namespace (no
+  leak), and `heal` (run by the windows) starts a new tunnel into the same
+  namespace: the gateway, the browsers and the boxes on it stay and simply
+  reconnect. Exits started by an earlier version keep their layout (and fail
+  closed as before) until they are started again.
+- **`kiwi-proxy maintain`**, run by the daily timer: a running tunnel that
+  needs a fresh start before it fails gets one, inside its holder (vpn: a
+  Riseup certificate within a week of its end is renewed).
+- Modules may hand build arguments to their image build (`build_args`).
+- **64-bit ARM:** every image is built and tested on ARM in CI as well, and the
+  published gateway image (ghcr.io) is multi-arch (amd64 and arm64).
+
 - **New users learn where a free exit comes from:** with no exit yet, `setup`
   and the empty window name the free plugins not installed (`kiwi install
   kiwi-plugin-vpn` for Riseup VPN, `kiwi install kiwi-plugin-tor` for Tor).

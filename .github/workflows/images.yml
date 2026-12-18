@@ -56,12 +56,22 @@ jobs:
 
   gateway:
     needs: verify
-    runs-on: ubuntu-latest
+    # Built on each architecture's own runner, pushed as <version>-<arch>; the
+    # manifest job then makes <version> and latest point at both.
+    strategy:
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            arch: amd64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
     permissions:
       contents: read
       packages: write
     env:
       TAG: ${{ needs.verify.outputs.tag }}
+      ARCH: ${{ matrix.arch }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
         with:
@@ -75,8 +85,29 @@ jobs:
           printf '%s' "$TOKEN" | podman login ghcr.io --username "$ACTOR" --password-stdin
           REF="ghcr.io/derlocke-ng/kiwi-proxy/gateway"
           VERSION="${TAG#v}"
-          podman build -t "$REF:$VERSION" -t "$REF:latest" containers/gateway
-          podman push "$REF:$VERSION"
-          podman push "$REF:latest"
-          DIGEST=$(podman inspect --format '{{ index .RepoDigests 0 }}' "$REF:$VERSION" || true)
-          echo "### gateway $TAG: \`$DIGEST\`" >> "$GITHUB_STEP_SUMMARY"
+          podman build -t "$REF:$VERSION-$ARCH" containers/gateway
+          podman push "$REF:$VERSION-$ARCH"
+
+  manifest:
+    needs: [verify, gateway]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    env:
+      TAG: ${{ needs.verify.outputs.tag }}
+    steps:
+      - name: One tag for both architectures
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ACTOR: ${{ github.actor }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$TOKEN" | podman login ghcr.io --username "$ACTOR" --password-stdin
+          REF="ghcr.io/derlocke-ng/kiwi-proxy/gateway"
+          VERSION="${TAG#v}"
+          podman manifest create "$REF:$VERSION"
+          for a in amd64 arm64; do podman manifest add "$REF:$VERSION" "docker://$REF:$VERSION-$a"; done
+          podman manifest push --all "$REF:$VERSION" "docker://$REF:$VERSION"
+          podman manifest push --all "$REF:$VERSION" "docker://$REF:latest"
+          echo "### gateway $TAG: amd64 and arm64" >> "$GITHUB_STEP_SUMMARY"

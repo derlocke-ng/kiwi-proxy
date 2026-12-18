@@ -61,6 +61,12 @@ class ProviderContext:
         """The provider's deterministic address on the providers bridge."""
         return paths.provider_static_ip(self.name, lease)
 
+    def holder_name(self, lease: str | None = None) -> str:
+        """The container that owns a tunnel exit's network namespace: the tunnel
+        and the gateway join it, so a tunnel that dies is started again into the
+        same namespace, under a gateway and members that stay."""
+        return paths.provider_container_name(f"{self.name}-ns", lease)
+
     def adapter_name(self, lease: str | None = None) -> str:
         """Name of the SOCKS5 adapter sidecar, for a tunnel provider."""
         return paths.provider_container_name(f"{self.name}-adapter", lease)
@@ -304,6 +310,10 @@ class ContainerProvider:
         when the manifest names a remote image. Idempotent."""
         cf = ctx.containerfile()
         if cf.exists():
+            # A module may hand its build arguments (9proxy: a client checksum the
+            # user accepted); none by default.
+            hook = getattr(self, "build_args", None)
+            extra = hook(ctx) if callable(hook) else None
             podman.build(
                 ctx.image,
                 str(cf),
@@ -313,6 +323,7 @@ class ContainerProvider:
                     paths.MODULE_LABEL: self.name,
                     SOURCE_LABEL: source_hash(cf.parent),
                 },
+                **({"build_args": extra} if extra else {}),
             )
             return
         if self.manifest.image and "/" in self.manifest.image:
@@ -506,6 +517,18 @@ class TunnelProvider(ContainerProvider):
         # gateway.heal(), behind the gateway that stays.
         tunnel.restart = None
         _label(tunnel, self.name, lease, role="tunnel")
+        address_of = tunnel.name
+        if self.manifest.joins == "tunnel":
+            # The namespace belongs to a holder, not to the tunnel: the tunnel and
+            # the gateway join it, so a tunnel that dies is started again into the
+            # same namespace and the gateway and its members stay. The tunnel's
+            # firewall rules (its kill switch) stay in the namespace meanwhile.
+            holder = self._holder_spec(ctx, tunnel, lease)
+            if not podman.is_running(holder.name):
+                podman.rm(tunnel.name)  # one that joined an earlier holder
+                podman.start(holder)
+            tunnel.network, tunnel.ip, tunnel.publish = f"container:{holder.name}", None, []
+            address_of = holder.name
         if not podman.is_running(tunnel.name):
             # The adapter joins the tunnel's netns (--network container:), which
             # makes the tunnel a dependent container: podman refuses to replace it
@@ -514,7 +537,7 @@ class TunnelProvider(ContainerProvider):
             podman.rm(ctx.adapter_name(lease))
             podman.start(tunnel)
         try:
-            ip = self._await_tunnel(ctx, tunnel.name)
+            ip = self._await_tunnel(ctx, tunnel.name, address_of=address_of)
         except ProviderError:
             # A tunnel that never came up is not left running (and restarting);
             # the error carries what its log said.
@@ -550,7 +573,28 @@ class TunnelProvider(ContainerProvider):
             country=country,
         )
 
-    def _await_tunnel(self, ctx: ProviderContext, container: str) -> str:
+    def _holder_spec(self, ctx: ProviderContext, tunnel: ContainerSpec, lease) -> ContainerSpec:
+        """The namespace's owner: the gateway image doing nothing (`sleep
+        infinity`), on the providers bridge at the exit's address, with the
+        tunnel's host port and labels. No capabilities, nothing to run."""
+        labels = {k: v for k, v in tunnel.labels.items() if k not in (paths.ROLE_LABEL,)}
+        spec = ContainerSpec(
+            name=ctx.holder_name(lease),
+            image=paths.GATEWAY_IMAGE,
+            network=ctx.network,
+            ip=ctx.static_ip(lease),
+            entrypoint="sleep",
+            args=["infinity"],
+            publish=list(tunnel.publish),
+            userns=None,  # as the tunnel, which joins it with NET_ADMIN
+            labels=labels,
+        )
+        _label(spec, self.name, lease, role="tunnel-ns")
+        return spec
+
+    def _await_tunnel(
+        self, ctx: ProviderContext, container: str, *, address_of: str | None = None
+    ) -> str:
         deadline = time.monotonic() + self.ready_timeout
         last = ""
         while time.monotonic() < deadline:
@@ -559,7 +603,7 @@ class TunnelProvider(ContainerProvider):
                     f"{self.name}: tunnel container exited during start:"
                     + _log_tail(container, 20, getattr(self, "log_marker", None))
                 )
-            ip = podman.container_ip(container, ctx.network)
+            ip = podman.container_ip(address_of or container, ctx.network)
             if ip and self.tunnel_ready(ctx, container):
                 return ip
             last = ip or last
@@ -572,9 +616,12 @@ class TunnelProvider(ContainerProvider):
 
     def down(self, ctx: ProviderContext, *, lease: str | None = None) -> None:
         # Adapter first: it depends on the tunnel's netns, so podman refuses to
-        # remove the tunnel while the adapter joins it.
+        # remove the tunnel while the adapter joins it. The holder last: the
+        # tunnel (and the gateway, taken down before) joined it.
         podman.rm(ctx.adapter_name(lease))
         podman.rm(ctx.container_name(lease))
+        if self.manifest.joins == "tunnel":
+            podman.rm(ctx.holder_name(lease))
 
     def setup(self, ctx: ProviderContext) -> None:
         if self.manifest.image and "/" in self.manifest.image:

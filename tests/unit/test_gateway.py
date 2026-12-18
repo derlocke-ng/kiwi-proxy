@@ -801,18 +801,24 @@ def install_vpn_module(name="fakevpn"):
     (mdir / "provider.py").write_text(src)
 
 
-def test_a_vpn_exit_joins_its_tunnel_with_no_adapter(new_exit, fake, stamps):
+def test_a_vpn_exit_joins_its_namespace_holder_with_no_adapter(new_exit, fake, stamps):
     install_vpn_module()
     ex = new_exit(module="fakevpn", lease="x1", port=0)
     exits.save(ex)
     gw = gateway.up(ex, measure=False)
     tunnel = paths.provider_container_name("fakevpn", "x1")
+    holder = paths.provider_container_name("fakevpn-ns", "x1")
     spec = fake.containers[gw.name]
-    assert spec["network"] == f"container:{tunnel}"
+    assert spec["network"] == f"container:{holder}", "the holder's namespace, not the tunnel's"
+    assert fake.containers[tunnel]["network"] == f"container:{holder}"
+    hspec = fake.containers[holder]["spec"]
+    assert hspec.entrypoint == "sleep" and hspec.args == ["infinity"] and hspec.cap_add == []
+    assert hspec.ip == paths.provider_static_ip("fakevpn", "x1")
     assert spec["env"]["KF_UPSTREAM"] == "direct"
     assert "KF_ENDPOINT_IP" not in spec["env"]
-    assert fake.started == [tunnel, gw.name]  # no SOCKS5 adapter
+    assert fake.started == [holder, tunnel, gw.name]  # no SOCKS5 adapter
     assert gateway.is_tunnel(ex) and gateway.tunnel_of(ex) == tunnel
+    assert gateway.holder_of(ex) == holder
 
 
 def test_a_vpn_exit_resolves_names_itself(new_exit, fake):
@@ -821,7 +827,7 @@ def test_a_vpn_exit_resolves_names_itself(new_exit, fake):
         gateway.up(remote(new_exit, module="fakevpn", lease="x1", port=0), measure=False)
 
 
-def test_a_vpn_exits_host_port_is_on_its_tunnel_not_its_gateway(new_exit, fake, stamps):
+def test_a_vpn_exits_host_port_is_on_its_holder_not_its_gateway(new_exit, fake, stamps):
     install_vpn_module()
     ex = new_exit(module="fakevpn", lease="x1", port=0)
     ex.expose = Expose(port=1091)
@@ -830,38 +836,119 @@ def test_a_vpn_exits_host_port_is_on_its_tunnel_not_its_gateway(new_exit, fake, 
     spec = fake.containers[gw.name]["spec"]
     assert spec.env["KF_EXPOSE_PORT"] == "1081" and spec.publish == []  # podman: the owner's
     assert gateway.expose_publish(ex) == "127.0.0.1:1091:1081/tcp"
-    tunnel = paths.provider_container_name("fakevpn", "x1")
-    fake.containers[tunnel]["labels"][paths.EXPOSE_LABEL] = "127.0.0.1:1091"
+    holder = paths.provider_container_name("fakevpn-ns", "x1")
+    fake.containers[holder]["labels"][paths.EXPOSE_LABEL] = "127.0.0.1:1091"
     assert gateway.up(ex, measure=False).reused  # the same port: nothing restarts
     ex.expose = Expose(port=1092)
     exits.save(ex)
     again = gateway.up(ex, measure=False)
     assert any("started again for the host SOCKS5 port" in n for n in again.notes)
-    assert fake.started.count(tunnel) == 2
+    assert fake.started.count(holder) == 2
 
 
-def test_a_gateway_left_in_an_ended_tunnel_is_started_over(new_exit, fake, stamps):
+def test_a_dead_tunnel_comes_back_into_its_namespace_and_members_stay(new_exit, fake, stamps):
     install_vpn_module()
     ex = new_exit(module="fakevpn", lease="x1", port=0)
     exits.save(ex)
     gw = gateway.up(ex, measure=False)
     fake.join("kf-br-member", gw.name)
     tunnel = paths.provider_container_name("fakevpn", "x1")
-    fake.containers[tunnel]["running"] = False  # gluetun went away
+    fake.containers[tunnel]["running"] = False  # gluetun went away; the holder did not
+    assert gateway.heal() == [f"{gw.name}: the VPN tunnel came back"]
+    assert "kf-br-member" in fake.containers and fake.containers[gw.name]["running"]
+    assert fake.started.count(tunnel) == 2 and fake.started.count(gw.name) == 1
+
+
+def test_a_start_with_a_dead_tunnel_brings_it_back_under_the_same_gateway(new_exit, fake, stamps):
+    install_vpn_module()
+    ex = new_exit(module="fakevpn", lease="x1", port=0)
+    exits.save(ex)
+    gw = gateway.up(ex, measure=False)
+    fake.join("kf-br-member", gw.name)
+    tunnel = paths.provider_container_name("fakevpn", "x1")
+    fake.containers[tunnel]["running"] = False
+    gateway.up(ex, measure=False)
+    assert "kf-br-member" in fake.containers, "its namespace lives on in the holder"
+    assert fake.started.count(tunnel) == 2
+
+
+def test_a_gateway_whose_holder_is_gone_is_started_over(new_exit, fake, stamps):
+    install_vpn_module()
+    ex = new_exit(module="fakevpn", lease="x1", port=0)
+    exits.save(ex)
+    gw = gateway.up(ex, measure=False)
+    fake.join("kf-br-member", gw.name)
+    holder = paths.provider_container_name("fakevpn-ns", "x1")
+    fake.containers[holder]["running"] = False  # the namespace itself is gone
     again = gateway.up(ex, measure=False)
     assert "kf-br-member" not in fake.containers  # no route left: removed
-    assert fake.started.count(tunnel) == 2 and fake.started.count(gw.name) == 2
+    assert fake.started.count(holder) == 2 and fake.started.count(gw.name) == 2
     assert any("tunnel had ended" in n for n in again.notes)
 
 
-def test_heal_takes_a_vpn_exit_down_when_its_tunnel_ended(new_exit, fake, stamps):
+def test_heal_takes_down_a_vpn_exit_from_before_holders(new_exit, fake, stamps):
+    """Started before 0.31: the gateway joined the tunnel itself, whose namespace
+    is gone with it; failing closed is all there is."""
     install_vpn_module()
     ex = new_exit(module="fakevpn", lease="x1", port=0)
     exits.save(ex)
     gw = gateway.up(ex, measure=False)
     fake.rm(paths.provider_container_name("fakevpn", "x1"))
+    fake.rm(paths.provider_container_name("fakevpn-ns", "x1"))
     assert gateway.heal() == [f"{gw.name}: the VPN tunnel ended; taken down"]
     assert gw.name not in fake.containers
+
+
+def _due_module(due: bool):
+    install_vpn_module()
+    f = paths.module_dir("fakevpn") / "provider.py"
+    f.write_text(
+        f.read_text().replace(
+            "    def leases(self, ctx):",
+            "    def tunnel_due(self, ctx, lease):\n"
+            f"        return {'"its certificate ends soon"' if due else 'None'}\n\n"
+            "    def leases(self, ctx):",
+        )
+    )
+
+
+def test_maintain_starts_a_due_tunnel_again_under_the_same_gateway(new_exit, fake, stamps):
+    _due_module(True)
+    ex = new_exit(module="fakevpn", lease="x1", port=0)
+    exits.save(ex)
+    gw = gateway.up(ex, measure=False)
+    fake.join("kf-br-member", gw.name)
+    tunnel = paths.provider_container_name("fakevpn", "x1")
+    assert gateway.maintain() == ["work: its certificate ends soon; tunnel started again, renewed"]
+    assert fake.started.count(tunnel) == 2 and fake.started.count(gw.name) == 1
+    assert "kf-br-member" in fake.containers
+
+
+def test_maintain_leaves_a_tunnel_that_is_not_due(new_exit, fake, stamps):
+    _due_module(False)
+    ex = new_exit(module="fakevpn", lease="x1", port=0)
+    exits.save(ex)
+    gateway.up(ex, measure=False)
+    assert gateway.maintain() == []
+    assert fake.started.count(paths.provider_container_name("fakevpn", "x1")) == 1
+
+
+def test_maintain_only_reports_an_exit_from_before_holders(new_exit, fake, stamps):
+    _due_module(True)
+    ex = new_exit(module="fakevpn", lease="x1", port=0)
+    exits.save(ex)
+    gateway.up(ex, measure=False)
+    fake.containers[paths.provider_container_name("fakevpn-ns", "x1")]["running"] = False
+    assert "restart the exit to renew it" in gateway.maintain()[0]
+
+
+def test_down_removes_the_holder_last(new_exit, fake, stamps):
+    install_vpn_module()
+    ex = new_exit(module="fakevpn", lease="x1", port=0)
+    exits.save(ex)
+    gateway.up(ex, measure=False)
+    gateway.down(ex.id)
+    assert not [n for n in fake.containers if n.startswith("kf-prov-fakevpn")]
 
 
 def test_a_direct_exit_has_no_proxy_but_kiwis_resolver_and_lists(monkeypatch):

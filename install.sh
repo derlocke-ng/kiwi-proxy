@@ -91,6 +91,7 @@ Description=Refresh kiwi-proxy DNS blocklists
 [Service]
 Type=oneshot
 ExecStart=$KIWI_PREFIX/bin/$APP dns update
+ExecStart=-$KIWI_PREFIX/bin/$APP maintain
 EOW
     cat > "$UNITDIR/$APP-blocklists.timer" <<EOW
 [Unit]

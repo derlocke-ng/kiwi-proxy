@@ -168,6 +168,8 @@ def spec_args(spec: ContainerSpec, *, detach: bool = True) -> list[str]:
         args += ["--device", dev]
     for port in spec.publish:
         args += ["--publish", port]
+    if spec.entrypoint:
+        args += ["--entrypoint", spec.entrypoint]
     for name, target in spec.secrets:
         # A secret, not a bind mount: the gateway runs as container-root (a
         # subuid), so a 0600 file owned by the host user is correctly unreadable.
@@ -379,10 +381,17 @@ def pull(image: str) -> None:
 
 
 def build(
-    image: str, containerfile: str, context: str, *, labels: dict[str, str] | None = None
+    image: str,
+    containerfile: str,
+    context: str,
+    *,
+    labels: dict[str, str] | None = None,
+    build_args: dict[str, str] | None = None,
 ) -> None:
     args = ["build", "-t", image, "-f", containerfile]
     for key, val in sorted((labels or {}).items()):
         args += ["--label", f"{key}={val}"]
+    for key, val in sorted((build_args or {}).items()):
+        args += ["--build-arg", f"{key}={val}"]
     args.append(context)
     _run(args, timeout=1800)

@@ -1165,6 +1165,16 @@ def cmd_module(a: argparse.Namespace) -> int:
     return _fail(f"unknown module command {cmd!r}")
 
 
+def cmd_maintain(a: argparse.Namespace) -> int:
+    """The daily look at running exits (the timer runs it): a tunnel that needs a
+    fresh start before it fails gets one, under the gateway and its members."""
+    if not podman.available():
+        return 0
+    for line in gateway.maintain():
+        _p(line)
+    return 0
+
+
 def cmd_setup(a: argparse.Namespace) -> int:
     from . import setup
 
@@ -1741,6 +1751,11 @@ def build_parser() -> argparse.ArgumentParser:
         help=f"default: every list an exit uses; one of {', '.join(dns.BLOCKLISTS)}",
     )
     dn_.set_defaults(func=cmd_dns)
+
+    sub.add_parser(
+        "maintain",
+        help="renew what running exits need before it ends (the daily timer runs it)",
+    ).set_defaults(func=cmd_maintain)
 
     su = sub.add_parser("setup", help="build the gateway image, fetch DNS data, prepare modules")
     su.add_argument(

@@ -507,3 +507,12 @@ def test_a_modules_own_lines_are_quoted_not_the_daemons_noise(fake_module, monke
         provider.up(ctx, lease="de")
     text = str(info.value)
     assert "kf-x: session established" in text and "noise 29" not in text
+
+
+def test_a_module_hands_its_build_arguments_to_the_build(monkeypatch):
+    from kiwi_proxy import podman
+
+    calls = []
+    monkeypatch.setattr(podman, "_run", lambda args, **k: calls.append(args))
+    podman.build("img", "cf", "ctx", labels={"a": "1"}, build_args={"NINEPROXY_SHA256": "ab"})
+    assert calls[0][-3:] == ["--build-arg", "NINEPROXY_SHA256=ab", "ctx"]

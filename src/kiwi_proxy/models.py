@@ -282,6 +282,7 @@ class ContainerSpec(Strict):
     env: dict[str, str] = Field(default_factory=dict)
     volumes: list[tuple[str, str, str]] = Field(default_factory=list)  # src, dst, opts
     args: list[str] = Field(default_factory=list)  # command line after the image
+    entrypoint: str | None = None  # the image's own when None
     devices: list[str] = Field(default_factory=list)
     tmpfs: list[str] = Field(default_factory=list)
     secrets: list[tuple[str, str]] = Field(default_factory=list)  # secret name, target path

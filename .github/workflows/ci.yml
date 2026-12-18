@@ -33,7 +33,11 @@ jobs:
   # container; this does. images.yml is the publishing build for kiwi-server
   # machines and is not this.
   gateway-image:
-    runs-on: ubuntu-latest
+    # x86-64 and 64-bit ARM: every image builds and runs on both.
+    strategy:
+      matrix:
+        runner: [ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
       - run: for f in tests/smoke/gateway.sh containers/gateway/entrypoint.sh; do bash -n "$f"; done
