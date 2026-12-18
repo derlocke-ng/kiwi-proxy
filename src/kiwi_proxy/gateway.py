@@ -25,6 +25,7 @@ import contextlib
 import datetime as dt
 import fcntl
 import hashlib
+import json
 import os
 import subprocess
 import tempfile
@@ -83,6 +84,39 @@ class EndpointPlan:
     network: str  # "pasta" for a remote exit, the providers bridge for a local one
     info: ExitInfo | None = None  # measured exit, when the host could reach it
     notes: list[str] = field(default_factory=list)
+    # What it was made for, so up(reuse=) can tell it still holds: the exit's
+    # settings, when, and the provider container's instance.
+    key: str = ""
+    made: float = 0.0
+    provider_id: str = ""
+
+
+PLAN_REUSE_SECONDS = 60.0  # a plan handed to up() is trusted this long, no longer
+
+
+def _plan_key(ex: Exit) -> str:
+    return json.dumps([ex.id, ex.endpoint.model_dump(mode="json")], sort_keys=True)
+
+
+def _provider_identity(ex: Exit) -> str:
+    if not providers.manages(ex.endpoint.module):
+        return ""
+    name = providers.container_of(ex.endpoint.module, selection.lease_for(ex))
+    return podman.container_id(name) or ""
+
+
+def plan_still_good(pl: EndpointPlan | None, ex: Exit) -> bool:
+    """A plan made moments ago for this exit, as it is now, and for the same
+    provider container: using it spares a second provider start-up and a
+    second reachability check within one launch."""
+    if pl is None or not pl.key or pl.key != _plan_key(ex):
+        return False
+    if time.monotonic() - pl.made >= PLAN_REUSE_SECONDS:
+        return False
+    try:
+        return pl.provider_id == _provider_identity(ex)
+    except Exception:  # noqa: BLE001 - not knowing means planning again
+        return False
 
 
 # --------------------------------------------------------------------- prep
@@ -419,6 +453,16 @@ def ensure_provider(ex: Exit) -> EndpointPlan:
 
 
 def plan(ex: Exit, password: str | None = None, *, measure: bool = True) -> EndpointPlan:
+    """Decide the gateway's upstream and, for a remote exit, measure it; see
+    _plan. The plan carries what it was made for (plan_still_good)."""
+    pl = _plan(ex, password, measure=measure)
+    pl.key, pl.made = _plan_key(ex), time.monotonic()
+    with contextlib.suppress(Exception):
+        pl.provider_id = _provider_identity(ex)
+    return pl
+
+
+def _plan(ex: Exit, password: str | None = None, *, measure: bool = True) -> EndpointPlan:
     """Decide the gateway's upstream and, for a remote exit, measure it.
 
     A managed local provider is brought up on the providers bridge; a plain exit is
@@ -717,9 +761,11 @@ def up(
     replace: bool = False,
     keep: bool = False,
     measure: bool = True,
+    reuse: EndpointPlan | None = None,
 ) -> Gateway:
     """Bring the exit's gateway up, ready, or raise GatewayError. One at a time per
-    exit (lifecycle); see _up."""
+    exit (lifecycle); see _up. `reuse`: a plan the caller made moments ago
+    (plan()), used when plan_still_good says it holds."""
     with lifecycle(ex.id):
         return _up(
             ex,
@@ -729,6 +775,7 @@ def up(
             replace=replace,
             keep=keep,
             measure=measure,
+            reuse=reuse,
         )
 
 
@@ -741,6 +788,7 @@ def _up(
     replace: bool = False,
     keep: bool = False,
     measure: bool = True,
+    reuse: EndpointPlan | None = None,
 ) -> Gateway:
     """Bring the exit's gateway up, or hand back the one already running.
 
@@ -791,7 +839,11 @@ def _up(
     if providers.manages(module):
         with contextlib.suppress(Exception):
             provider_was_up = providers.lease_alive(module, selection.lease_for(ex))
-    pl = plan(ex, password, measure=measure)
+    pl = (
+        reuse
+        if reuse is not None and plan_still_good(reuse, ex)
+        else plan(ex, password, measure=measure)
+    )
     notes += pl.notes
     resolver_cfg, resolv = prepare_dns(ex)
     spec = gateway_spec(ex, pl.ip, endpoint_port=pl.port, network=pl.network, labels=labels)

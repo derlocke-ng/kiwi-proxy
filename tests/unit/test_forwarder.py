@@ -795,3 +795,68 @@ def test_direct_mode_takes_an_address_as_it_is(monkeypatch):
 def test_direct_mode_refuses_a_name_the_resolver_does_not_know(monkeypatch):
     rep, _body, _asked = asyncio.run(_direct_roundtrip(monkeypatch, by_name=True, answer=None))
     assert rep == fwd.REP_HOST_UNREACH
+
+
+# ----------------------------------------------------- D2: time budgets
+class SlowUpstream(FakeUpstream):
+    """Answers the handshake, then sends its payload in pieces over `seconds`."""
+
+    def __init__(self, seconds: float) -> None:
+        super().__init__()
+        self.seconds = seconds
+
+    async def _handle(self, r, w):
+        ver, n = await r.readexactly(2)
+        await r.readexactly(n)
+        w.write(bytes([5, 0]))
+        await w.drain()
+        _v, _c, _r, atyp = await r.readexactly(4)
+        await r.readexactly(4 if atyp == 1 else (await r.readexactly(1))[0])
+        await r.readexactly(2)
+        w.write(bytes([5, 0, 0, 1]) + b"\x00" * 6)
+        for _ in range(5):
+            await asyncio.sleep(self.seconds / 5)
+            w.write(b"x" * 1000)
+            await w.drain()
+        w.close()
+
+
+def test_a_client_that_never_finishes_its_handshake_is_closed(monkeypatch):
+    monkeypatch.setattr(fwd, "NEGOTIATE_SECONDS", 0.3)
+
+    async def run():
+        up = fwd.Upstream("127.0.0.1", 9, None, None)
+        server = await asyncio.start_server(lambda r, w: fwd.handle(r, w, up), "127.0.0.1", 0)
+        port = server.sockets[0].getsockname()[1]
+        reader, writer = await asyncio.open_connection("127.0.0.1", port)
+        writer.write(b"\x05")  # half a greeting, then nothing
+        await writer.drain()
+        got = await asyncio.wait_for(reader.read(), 3)  # the forwarder closes: EOF
+        writer.close()
+        server.close()
+        return got
+
+    assert asyncio.run(run()) == b""
+
+
+def test_a_transfer_longer_than_the_budget_is_not_cut(monkeypatch):
+    monkeypatch.setattr(fwd, "NEGOTIATE_SECONDS", 0.3)
+
+    async def run():
+        upstream = SlowUpstream(seconds=1.0)  # over three budgets of data
+        up = fwd.Upstream("127.0.0.1", await upstream.start(), None, None)
+        server = await asyncio.start_server(lambda r, w: fwd.handle(r, w, up), "127.0.0.1", 0)
+        port = server.sockets[0].getsockname()[1]
+        reader, writer = await asyncio.open_connection("127.0.0.1", port)
+        writer.write(b"\x05\x01\x00")
+        await reader.readexactly(2)
+        writer.write(bytes([5, 1, 0, 1]) + socket.inet_aton("192.0.2.1") + struct.pack("!H", 80))
+        await writer.drain()
+        await reader.readexactly(10)
+        body = await asyncio.wait_for(reader.read(), 5)
+        writer.close()
+        server.close()
+        upstream.server.close()
+        return body
+
+    assert len(asyncio.run(run())) == 5000

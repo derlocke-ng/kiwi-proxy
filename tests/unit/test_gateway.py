@@ -1051,3 +1051,60 @@ def test_show_says_the_mode(new_exit, fake, capsys):
     exits.save(ex)
     assert cli.main(["show", ex.name]) == 0
     assert "mode      sealed: only its upstream is reachable" in capsys.readouterr().out
+
+
+# ------------------------------------------------- D2: one plan per launch
+def _count(monkeypatch, target, name):
+    calls = []
+    real = getattr(target, name)
+
+    def counted(*a, **k):
+        calls.append(a)
+        return real(*a, **k)
+
+    monkeypatch.setattr(target, name, counted)
+    return calls
+
+
+def test_a_plan_handed_to_up_spares_a_second_provider_start(new_exit, fake, monkeypatch):
+    install_module()
+    ex = remote(new_exit, module="faketor", lease="de", port=9050)
+    exits.save(ex)
+    monkeypatch.setattr(
+        podman, "container_id", lambda name: "c1" if name in fake.containers else None
+    )
+    starts = _count(monkeypatch, gateway, "_provider_up")
+    pre = gateway.plan(ex)
+    assert len(starts) == 1
+    gateway.up(ex, measure=False, reuse=pre)
+    assert len(starts) == 1, "the launch's own plan, not a second provider start"
+
+
+def test_a_plain_exit_is_checked_for_reachability_once(new_exit, fake, monkeypatch):
+    ex = remote(new_exit)
+    exits.save(ex)
+    checks = []
+    monkeypatch.setattr(gateway.endpoint, "reachable", lambda ep: checks.append(ep))
+    pre = gateway.plan(ex)
+    gateway.up(ex, measure=False, reuse=pre)
+    assert len(checks) == 1
+
+
+@pytest.mark.parametrize("change", ["settings", "age", "provider"])
+def test_a_plan_that_no_longer_holds_is_made_again(new_exit, fake, monkeypatch, change):
+    install_module()
+    ex = remote(new_exit, module="faketor", lease="de", port=9050)
+    exits.save(ex)
+    ident = {"v": "c1"}
+    monkeypatch.setattr(podman, "container_id", lambda name: ident["v"])
+    starts = _count(monkeypatch, gateway, "_provider_up")
+    pre = gateway.plan(ex)
+    if change == "settings":
+        ex = ex.model_copy(update={"endpoint": ex.endpoint.model_copy(update={"lease": "se"})})
+    elif change == "age":
+        pre.made -= gateway.PLAN_REUSE_SECONDS + 1
+    else:
+        ident["v"] = "c2"  # the provider container was replaced since
+    assert not gateway.plan_still_good(pre, ex)
+    gateway.up(ex, measure=False, reuse=pre)
+    assert len(starts) == 2

@@ -44,6 +44,16 @@ def ps(all_: bool = True, *, labels: dict[str, str] | None = None) -> list[dict]
     return json.loads(out) if out else []
 
 
+def running_names(prefix: str) -> set[str]:
+    """The running containers whose name starts with `prefix`, from one query:
+    for an app that shows many of its containers at once (kiwi-fox's browsers).
+    No podman here: none. podman failing: PodmanError, not an empty set."""
+    if not available():
+        return set()
+    out = _run(["ps", "--format", "{{.Names}}", "--filter", f"name=^{prefix}"]).stdout
+    return {n for n in out.split() if n.startswith(prefix)}
+
+
 def exists(name: str) -> bool:
     # Listing exits must work on a machine without podman: nothing is up there.
     if not available():
@@ -333,6 +343,16 @@ def image_id(image: str) -> str | None:
     """The ID an image name points at now; None when there is none."""
     proc = _run(["image", "inspect", "--format", "{{.Id}}", image], check=False)
     return proc.stdout.strip() or None if proc.returncode == 0 else None
+
+
+def container_id(name: str) -> str | None:
+    """The ID of a running container: tells one instance from another of the
+    same name. None when it does not run or cannot be asked."""
+    if not available():
+        return None
+    proc = _run(["inspect", "--format", "{{.Id}} {{.State.Running}}", name], check=False)
+    ident, _, running = proc.stdout.strip().partition(" ")
+    return ident if proc.returncode == 0 and running == "true" else None
 
 
 def container_image_id(name: str) -> str | None:

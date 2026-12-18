@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- **`list` asks podman once**, however many exits (it was two commands per
+  exit: 100 for 50 exits). When podman doesn't answer, `list` shows `?` and
+  `--json` gives `"running": null`, instead of every exit as down.
+- **The window heals one exit at a time**, and while a tunnel stays dead it
+  waits longer between tries (8 s, then doubling to 5 minutes) instead of
+  trying again every 4 seconds. A poll that ends after the window closed does
+  nothing.
+- **A consumer's plan is used once more instead of made twice:** `up(reuse=)`
+  takes a plan from `plan()` made under a minute ago for the exit as it is
+  now, with the same provider container. Kiwi Fox's launch no longer starts
+  the provider or checks the upstream a second time.
+- The gateway's forwarder gives a client 30 seconds to finish its SOCKS5
+  handshake and the upstream as long for its own; once data flows there is
+  no limit. Closing a connection waits at most 5 seconds.
+- For consumers: `podman.running_names(prefix)` and `podman.container_id(name)`,
+  one query each; `gateway.up_ids()`; `pacing.Backoff`.
+
 - **Starting a gateway merges the ad-block lists once, and only when a list
   changed** (it was three times per start). A gateway that is reused rewrites
   none of its DNS files. 220,000 names: one merge in about 70 ms, a reuse in

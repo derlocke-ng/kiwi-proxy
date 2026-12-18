@@ -12,6 +12,7 @@ gi.require_version("Adw", "1")
 from gi.repository import Adw, Gdk, Gio, GLib, Gtk  # noqa: E402
 
 from .. import dns, exits, gateway, paths, podman, selection, snapshots, storage  # noqa: E402
+from ..pacing import Backoff  # noqa: E402
 from ..snapshots import items as snapshot_items  # noqa: E402
 from . import help as help_ui  # noqa: E402
 from . import snapshots as snapshot_ui  # noqa: E402
@@ -78,6 +79,8 @@ class Window(Adw.ApplicationWindow):
         self._busy: set[str] = set()
         self._up: dict[str, dict] = {}  # exit id -> gateway row from gateway.running()
         self._polling = False
+        self._closed = False  # callbacks that arrive after the window closed do nothing
+        self._heal = Backoff()  # one heal at a time; longer pauses while it does not help
         # What the snapshot folder says, refreshed every SNAPSHOT_TICKS ticks:
         # relations of this device's exits, and items that are only in the folder.
         self._relations: dict[str, snapshots.Relation] = {}
@@ -210,6 +213,7 @@ class Window(Adw.ApplicationWindow):
 
     # ------------------------------------------------------------------ list
     def _on_close_request(self, *_args) -> bool:
+        self._closed = True
         remember_geometry(self)
         return False  # and close
 
@@ -274,10 +278,24 @@ class Window(Adw.ApplicationWindow):
 
         def done(up) -> None:
             self._polling = False
-            if any(g.get("provider_alive") is False for g in up.values()):
+            if self._closed:
+                return
+            dead = any(g.get("provider_alive") is False for g in up.values())
+            if not dead:
+                self._heal.settle()
+            elif self._heal.start():
                 # A tunnel node that failed closed: start it again behind its
-                # gateway, off the main loop, and look again when it is done.
-                worker.run(gateway.heal, lambda healed: self._poll(), lambda _exc: None)
+                # gateway, off the main loop, and look again. While one stays
+                # dead, the heals that follow wait longer each time.
+                def healed(names) -> None:
+                    self._heal.finished()
+                    if names and not self._closed:
+                        self._poll()
+
+                def heal_failed(_exc: Exception) -> None:
+                    self._heal.finished()
+
+                worker.run(gateway.heal, healed, heal_failed)
             if up != self._up:
                 self._up = up
                 for ex in exits.list_exits():

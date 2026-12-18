@@ -358,13 +358,19 @@ async def pipe(src: asyncio.StreamReader, dst: asyncio.StreamWriter) -> None:
                 dst.write_eof()
 
 
+# Budgets: a client has this long to finish its SOCKS5 handshake and the
+# upstream its own; once data flows there is no limit (a download, a websocket).
+NEGOTIATE_SECONDS = 30.0
+SHUTDOWN_SECONDS = 5.0  # for a peer to acknowledge the close
+
+
 async def shutdown(*writers: asyncio.StreamWriter) -> None:
     for w in writers:
         with contextlib.suppress(OSError):
             w.close()
     for w in writers:
-        with contextlib.suppress(OSError, ConnectionError, asyncio.CancelledError):
-            await w.wait_closed()
+        with contextlib.suppress(OSError, ConnectionError, asyncio.CancelledError, TimeoutError):
+            await asyncio.wait_for(w.wait_closed(), SHUTDOWN_SECONDS)
 
 
 async def _read_user_pass(reader: asyncio.StreamReader) -> tuple[bytes, bytes] | None:
@@ -383,6 +389,25 @@ async def handle(
     client_w: asyncio.StreamWriter,
     up: Upstream,
     inbound: Inbound | None = None,
+) -> None:
+    """One client: the handshakes within NEGOTIATE_SECONDS, then the relay
+    for as long as both ends want it."""
+    try:
+        async with asyncio.timeout(NEGOTIATE_SECONDS) as budget:
+            await _handle(client_r, client_w, up, inbound, budget)
+    except TimeoutError:
+        LOG.info(
+            "closed %s: no complete SOCKS5 handshake in time", client_w.get_extra_info("peername")
+        )
+        await shutdown(client_w)
+
+
+async def _handle(
+    client_r: asyncio.StreamReader,
+    client_w: asyncio.StreamWriter,
+    up: Upstream,
+    inbound: Inbound | None,
+    budget: asyncio.Timeout,
 ) -> None:
     peer = client_w.get_extra_info("peername")
     try:
@@ -508,6 +533,7 @@ async def handle(
             client_w.write(bytes([VER, REP_OK, 0x00, ATYP_IPV4]) + b"\x00\x00\x00\x00\x00\x00")
             await client_w.drain()
             try:
+                budget.reschedule(None)  # relaying: no time limit
                 await asyncio.gather(pipe(client_r, up_w), pipe(up_r, client_w))
             finally:
                 await shutdown(up_w, client_w)
@@ -555,6 +581,7 @@ async def handle(
         client_w.write(bytes([VER, REP_OK, 0x00, ATYP_IPV4]) + b"\x00\x00\x00\x00\x00\x00")
         await client_w.drain()
         try:
+            budget.reschedule(None)  # relaying: no time limit
             await asyncio.gather(pipe(client_r, up_w), pipe(up_r, client_w))
         finally:
             await shutdown(up_w, client_w)

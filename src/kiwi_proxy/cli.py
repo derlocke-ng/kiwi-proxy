@@ -188,17 +188,27 @@ def _with_login(a: argparse.Namespace, text: str) -> str:
     return prov.with_login(text, a.login, password)
 
 
-def _exit_line(ex: Exit) -> str:
-    state = "up" if gateway.is_up(ex.id) else "down"
+_ASK = object()  # no inventory given: ask podman for this exit alone
+
+
+def _running(ex: Exit, up) -> bool | None:
+    if up is _ASK:
+        return gateway.is_up(ex.id)
+    return None if up is None else ex.id in up
+
+
+def _exit_line(ex: Exit, up=_ASK) -> str:
+    running = _running(ex, up)
+    state = "?" if running is None else ("up" if running else "down")
     expose = f" · host {ex.expose.address}" if ex.expose else ""
     owner = f" · {ex.owner}" if ex.owner else ""
     return f"{ex.name:16} {state:4} {exits.where(ex)}{expose}{owner}"
 
 
-def _exit_dict(ex: Exit) -> dict:
+def _exit_dict(ex: Exit, up=_ASK) -> dict:
     d = json.loads(ex.model_dump_json())
     d["gateway"] = paths.gateway_name(ex.id)
-    d["running"] = gateway.is_up(ex.id)
+    d["running"] = _running(ex, up)  # null: podman did not answer
     d["held"] = gateway.held(ex.id)
     return d
 
@@ -337,13 +347,20 @@ def cmd_renew(a: argparse.Namespace) -> int:
 
 def cmd_list(a: argparse.Namespace) -> int:
     found = exits.list_exits()
+    # One podman query for every row, not one or two per exit.
+    up: set[str] | None
+    try:
+        up = gateway.up_ids() if found else set()
+    except (podman.PodmanError, subprocess.TimeoutExpired, OSError) as exc:
+        up = None
+        print(f"kiwi-proxy: could not ask podman which gateways run: {exc}", file=sys.stderr)
     if a.json:
-        return _json([_exit_dict(ex) for ex in found])
+        return _json([_exit_dict(ex, up) for ex in found])
     if not found and not exits.problems():
         _p("no exits yet — add one: kiwi-proxy add NAME socks5://host:port")
         return 0
     for ex in found:
-        _p(_exit_line(ex))
+        _p(_exit_line(ex, up))
     _unreadable_exits()
     return 0
 
