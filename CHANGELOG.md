@@ -20,6 +20,12 @@
   release, reap and heal wait for each other. reap leaves a gateway started in
   the last two minutes alone (a browser may be about to join it), and a VPN
   exit whose host port changed is no longer restarted under its users.
+- **Lending a port for a session** (`kiwi-proxy acquire EXIT --for OWNER
+  --json`, `relinquish HANDLE`), for Kiwi Hotspot: an exit's SOCKS5 on
+  127.0.0.1 without changing the exit. An exit with such a port of its own is
+  used as it is; another gets one that is never saved, and only when nobody is
+  in its gateway. An open handle holds the gateway; giving the last back stops
+  it only if lending started it and nobody else uses it.
 - **show and the exit's details say the mode**: sealed, the VPN tunnel's, or
   direct, whose ready line no longer says "sealed". Needs the gateway image
   rebuilt (`kiwi-proxy setup`); older images still count by their log line.

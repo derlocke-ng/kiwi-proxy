@@ -132,6 +132,24 @@ It drives the CLI (`core/proxyclient.py`, `docs/kiwi-proxy-integration.md` there
 - `kiwi-proxy check <name> --json` to measure the exit without a probe container
   of its own.
 
+## Lending a port for a session
+
+An app that needs an exit as a port on the host for a while, without changing
+the exit (Kiwi Hotspot), borrows one:
+
+```bash
+kiwi-proxy acquire NAME --for OWNER --json   # {"handle", "listener": "127.0.0.1:PORT", "mode", "ready", "temporary", …}
+kiwi-proxy relinquish HANDLE --for OWNER
+```
+
+An exit with a loopback port of its own (no user) is used as it is. Any other
+gets a port that is never saved, only when its gateway is down or nobody is in
+it; an exit in use is refused, never restarted. Containers can join the same
+gateway meanwhile. An open handle counts as a hold. Giving the last one back
+stops the gateway only when lending started it and nobody else holds or uses
+it. Acquiring again for the same owner gives the same handle; handles are kept
+per exit id, so a rename does not lose them. Python: `kiwi_proxy.acquire`.
+
 ## Something on the host
 
 No API at all: `kiwi-proxy add NAME … --expose PORT`, `kiwi-proxy up NAME`, and point

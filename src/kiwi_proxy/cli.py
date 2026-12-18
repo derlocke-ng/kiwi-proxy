@@ -296,6 +296,37 @@ def _unreadable_exits() -> None:
         _p(f"{ident[:8]:20} can't be read ({why}); kept as it is in {paths.exits_dir() / ident}")
 
 
+def cmd_acquire(a: argparse.Namespace) -> int:
+    """Lend an exit's SOCKS5 as a port on this machine's loopback, for one owner."""
+    from . import acquire
+
+    try:
+        got = acquire.acquire(exits.resolve_ref(a.ref), a.owner)
+    except (acquire.AcquireError, exits.ExitError) as exc:
+        return _fail(str(exc))
+    if a.json:
+        return _json(got.to_json())
+    _p(f"{got.exit}: SOCKS5 on {got.listener} for {got.owner} ({got.mode})")
+    _p(f"  handle    {got.handle}  (kiwi-proxy relinquish {got.handle} --for {got.owner})")
+    if got.temporary:
+        _p("  the port is for this session only; nothing in the exit changed")
+    return 0
+
+
+def cmd_relinquish(a: argparse.Namespace) -> int:
+    from . import acquire
+
+    try:
+        lines = acquire.relinquish(a.handle, a.owner)
+    except acquire.AcquireError as exc:
+        return _fail(str(exc))
+    if a.json:
+        return _json({"handle": a.handle, "notes": lines})
+    for line in lines:
+        _p(line)
+    return 0
+
+
 def cmd_show(a: argparse.Namespace) -> int:
     ex = exits.resolve_ref(a.ref)
     if a.json:
@@ -1472,6 +1503,18 @@ def build_parser() -> argparse.ArgumentParser:
     rn.add_argument("ref")
     rn.set_defaults(func=cmd_renew)
 
+    aq = sub.add_parser(
+        "acquire", help="lend an exit's SOCKS5 on 127.0.0.1 to one owner, for a session"
+    )
+    aq.add_argument("ref", help="the exit (name or id)")
+    aq.add_argument("--for", dest="owner", required=True, help="who borrows it (kiwi-hotspot)")
+    aq.add_argument("--json", action="store_true")
+    aq.set_defaults(func=cmd_acquire)
+    rq = sub.add_parser("relinquish", help="give back what acquire lent")
+    rq.add_argument("handle")
+    rq.add_argument("--for", dest="owner", required=True)
+    rq.add_argument("--json", action="store_true")
+    rq.set_defaults(func=cmd_relinquish)
     nm = sub.add_parser("name", help="print the gateway container to join (--network container:)")
     nm.add_argument("ref")
     nm.set_defaults(func=cmd_name)

@@ -451,7 +451,12 @@ def unhold(exit_id: str) -> None:
 
 
 def held(exit_id: str) -> bool:
-    return _held_path(exit_id).exists()
+    """Kept up on purpose: `kiwi-proxy up`, or a port lent out (acquire)."""
+    if _held_path(exit_id).exists():
+        return True
+    from . import acquire
+
+    return acquire.lent(exit_id)
 
 
 def is_up(exit_id: str) -> bool:
@@ -468,6 +473,7 @@ READY_TIMEOUT = 60.0  # one deadline for the required steps (the resolver alone 
 # A member may be between `up` and joining: reap leaves a gateway this young alone.
 REAP_GRACE = 120.0
 STARTED_LABEL = "kiwi-proxy.started"
+BASE_LABEL = "kiwi-proxy.config-base"  # the config hash without a host port
 READINESS_UNKNOWN = (
     "its readiness could not be read (an older gateway image, or podman busy); it is "
     "used as it is, and the next start checks it"
@@ -747,6 +753,12 @@ def _up(
     resolv = write_resolv_conf(ex)
     spec = gateway_spec(ex, pl.ip, endpoint_port=pl.port, network=pl.network, labels=labels)
     spec.labels[paths.CONFIG_LABEL] = config_hash(spec, resolver_cfg)
+    # The same without a host port: a gateway running with a port lent for a
+    # session (acquire) is still this one for a consumer that asks without it.
+    base = gateway_spec(
+        ex.model_copy(update={"expose": None}), pl.ip, endpoint_port=pl.port, network=pl.network
+    )
+    spec.labels[BASE_LABEL] = config_hash(base, resolver_cfg)
 
     def result(reused: bool, info: ExitInfo | None) -> Gateway:
         if keep:
@@ -763,8 +775,13 @@ def _up(
         )
 
     if podman.is_running(spec.name):
-        current = podman.labels(spec.name).get(paths.CONFIG_LABEL)
-        if current == spec.labels[paths.CONFIG_LABEL] and not replace:
+        running_labels = podman.labels(spec.name)
+        current = running_labels.get(paths.CONFIG_LABEL)
+        same = current == spec.labels[paths.CONFIG_LABEL] or (
+            running_labels.get("kiwi-proxy.lent")
+            and running_labels.get(BASE_LABEL) == spec.labels[BASE_LABEL]
+        )
+        if same and not replace:
             r = readiness(spec.name)
             if r.state == "starting":
                 r = wait_until_ready(spec.name)
