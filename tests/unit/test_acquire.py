@@ -12,6 +12,8 @@ from test_gateway import FakePodman, remote
 from kiwi_proxy import acquire, cli, exits, gateway, paths
 from kiwi_proxy.models import Expose
 
+REAL_LISTENING = acquire.listening  # before the fixture swaps it
+
 
 @pytest.fixture
 def fake(monkeypatch):
@@ -20,6 +22,7 @@ def fake(monkeypatch):
         gateway.endpoint, "preflight", lambda ep, pw=None: (_ for _ in ()).throw(OSError("off"))
     )
     monkeypatch.setattr(gateway.time, "sleep", lambda s: None)
+    monkeypatch.setattr(acquire, "listening", lambda port, timeout=0: True)
     return FakePodman(monkeypatch)
 
 
@@ -136,3 +139,100 @@ def test_the_cli_answers_in_json(ex, fake, capsys):
     got = json.loads(capsys.readouterr().out)
     assert set(got) >= {"handle", "exit_id", "listener", "mode", "ready", "temporary"}
     assert cli.main(["relinquish", got["handle"], "--for", "kiwi-hotspot"]) == 0
+
+
+# ------------------------------------------------------------ VPN (tunnel) exits
+@pytest.fixture
+def vpn(new_exit, fake, monkeypatch):
+    """A VPN exit with no host port, on a module that publishes the port the way
+    kiwi-plugin-vpn does: from the exit it loads by its lease."""
+    from test_gateway import install_vpn_module
+
+    from kiwi_proxy import dns
+
+    monkeypatch.setattr(dns, "load_stamps", lambda: {"google": "sdns://x"})
+    install_vpn_module()
+    f = paths.module_dir("fakevpn") / "provider.py"
+    f.write_text(
+        f.read_text().replace("    def tunnel_spec(", "    def _tunnel_spec(")
+        + """
+
+def _with_port(self, ctx, *, lease=None, country=None):
+    from kiwi_proxy import exits, gateway, paths
+    spec = self._tunnel_spec(ctx, lease=lease, country=country)
+    for ex in exits.list_exits():
+        if ex.endpoint.lease == lease and exits.load(ex.id).expose:
+            ex = exits.load(ex.id)
+            spec.publish = [gateway.expose_publish(ex)]
+            spec.labels[paths.EXPOSE_LABEL] = ex.expose.address
+            spec.env["FIREWALL_INPUT_PORTS"] = str(gateway.EXPOSE_PORT)
+    return spec
+
+
+type(PROVIDER).tunnel_spec = _with_port
+"""
+    )
+    e = new_exit(module="fakevpn", lease="x1", port=0)
+    exits.save(e)
+    return exits.load(e.id)
+
+
+HOLDER = paths.provider_container_name("fakevpn-ns", "x1")
+TUNNEL = paths.provider_container_name("fakevpn", "x1")
+
+
+def test_a_vpn_exit_is_lent_a_port_its_namespace_publishes(vpn, fake):
+    before = saved(vpn)
+    got = acquire.acquire(vpn, "kiwi-hotspot")
+    port = got.listener.rpartition(":")[2]
+    assert fake.containers[HOLDER]["spec"].publish == [f"127.0.0.1:{port}:1081/tcp"]
+    assert fake.containers[TUNNEL]["env"]["FIREWALL_INPUT_PORTS"] == "1081"
+    assert saved(vpn) == before
+    acquire.relinquish(got.handle, "kiwi-hotspot")
+    assert not fake.containers, "lending started it: giving back stops all of it"
+
+
+def test_a_lent_vpn_exit_is_shared_and_healed_with_its_port(vpn, fake):
+    got = acquire.acquire(vpn, "kiwi-hotspot")
+    again = gateway.up(exits.load(vpn.id), measure=False)  # Kiwi Fox, without the port
+    assert again.reused and fake.started.count(HOLDER) == 1
+    other = acquire.acquire(vpn, "other-app")
+    assert other.listener == got.listener and fake.started.count(HOLDER) == 1
+    fake.containers[TUNNEL]["running"] = False
+    assert gateway.heal() == [f"{again.name}: the VPN tunnel came back"]
+    assert fake.containers[TUNNEL]["env"]["FIREWALL_INPUT_PORTS"] == "1081"
+
+
+def test_a_lent_port_nothing_listens_on_is_not_called_ready(vpn, fake, monkeypatch):
+    monkeypatch.setattr(acquire, "listening", lambda port, timeout=0: False)
+    with pytest.raises(acquire.AcquireError, match="nothing answers"):
+        acquire.acquire(vpn, "kiwi-hotspot")
+    assert not fake.containers and not acquire.handles(vpn.id)
+
+
+def test_listening_asks_for_a_socks5_answer_not_just_a_connection():
+    import socket
+    import threading
+
+    def serve(answer):
+        s = socket.socket()
+        s.bind(("127.0.0.1", 0))
+        s.listen()
+
+        def one():
+            while True:
+                try:
+                    c, _ = s.accept()
+                except OSError:
+                    return
+                with c:
+                    c.recv(3)
+                    if answer:
+                        c.sendall(answer)
+
+        threading.Thread(target=one, daemon=True).start()
+        return s
+
+    with serve(b"\x05\x00") as good, serve(b"") as closed:
+        assert REAL_LISTENING(good.getsockname()[1], timeout=2)
+        assert not REAL_LISTENING(closed.getsockname()[1], timeout=0)

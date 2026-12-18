@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+- **Restoring a module's settings can no longer lose a wallet.** A wallet made
+  after the snapshot was replaced by the restore without being kept, although
+  kiwi-proxy said it was. What is here is now always kept as a snapshot first,
+  for exits too; making, renaming or removing an account takes the automatic
+  snapshot; and podman failing halfway leaves the settings where they were.
+- **A restore no longer deletes the snapshot it needs.** With few snapshots
+  to keep, the copy of what was here, or the snapshot being restored, could
+  be deleted as the oldest one. Old ones now go once the restore is done, and
+  the newest such copy always stays.
+- **Kiwi Hotspot can use a VPN exit that has no host port of its own.** The port
+  lent to it was never opened on the tunnel. It now is, also after the tunnel was
+  started again, and a port is lent only when it answers.
+
 ## 0.31.0
 
 - **An exit with ad-blocking off starts.** Its resolver was told to read a

@@ -30,7 +30,7 @@ from dataclasses import asdict, dataclass
 from . import gateway, paths, podman
 from .models import Exit, Expose
 
-LENT_LABEL = "kiwi-proxy.lent"  # the gateway runs with a port lent for a session
+LENT_LABEL = gateway.LENT_LABEL
 LOOPBACK = ("127.0.0.1", "localhost")
 
 
@@ -52,6 +52,23 @@ class Acquired:
 
     def to_json(self) -> dict:
         return asdict(self)
+
+
+def listening(port: int, timeout: float = 10.0) -> bool:
+    """Does a SOCKS5 proxy answer on this machine's loopback? Asked with a greeting:
+    podman's port forwarder accepts a connection even when nothing is behind it."""
+    end = time.monotonic() + timeout
+    while True:
+        try:
+            with socket.create_connection(("127.0.0.1", port), timeout=2) as s:
+                s.sendall(b"\x05\x01\x00")
+                if s.recv(2)[:1] == b"\x05":
+                    return True
+        except OSError:
+            pass
+        if time.monotonic() >= end:
+            return False
+        time.sleep(0.2)
 
 
 def free_port() -> int:
@@ -138,6 +155,11 @@ def acquire(ex: Exit, owner: str) -> Acquired:
                 tmp = ex.model_copy(update={"expose": Expose(bind="127.0.0.1", port=port)})
                 gw = _up(tmp, labels={LENT_LABEL: "1"})
             temporary = True
+        if not listening(port):
+            # Not ready, whatever was started: undo it rather than lend a dead port.
+            if not (gw.reused or gateway.held(ex.id) or gateway._running_dependents(name)):
+                gateway._down(ex.id)
+            raise AcquireError(f"{ex.name} is up, but nothing answers on 127.0.0.1:{port}")
         rec = {
             "handle": uuid.uuid4().hex, "exit_id": ex.id, "owner": owner, "port": port,
             "temporary": temporary, "started": not gw.reused, "created": int(time.time()),

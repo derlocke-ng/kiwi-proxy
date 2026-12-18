@@ -8,6 +8,7 @@ name it always had and the consumer can find the exit again without a lookup tab
 from __future__ import annotations
 
 import contextlib
+import contextvars
 import datetime as dt
 import json
 import os
@@ -276,7 +277,28 @@ def load(exit_id: str) -> Exit:
     path = paths.exit_dir(exit_id) / "exit.json"
     if not path.exists():
         raise ExitError(f"no such exit {exit_id!r}")
-    return Exit.model_validate_json(path.read_text())
+    ex = Exit.model_validate_json(path.read_text())
+    if (lent := _lent_port.get()) and lent[0] == exit_id:
+        ex.expose = lent[1]
+    return ex
+
+
+# (exit id, host port): a port lent for a session, see with_port
+_lent_port: contextvars.ContextVar[tuple[str, Expose | None] | None] = contextvars.ContextVar(
+    "kiwi_proxy_lent_port", default=None
+)
+
+
+@contextlib.contextmanager
+def with_port(ex: Exit):
+    """While a module starts this exit's provider, `load` gives the host port `ex`
+    has now. A VPN module publishes the port on its tunnel and reads it from the
+    saved exit by the lease; a port lent for a session (acquire) is never saved."""
+    token = _lent_port.set((ex.id, ex.expose))
+    try:
+        yield
+    finally:
+        _lent_port.reset(token)
 
 
 def exists(exit_id: str) -> bool:

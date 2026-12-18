@@ -35,7 +35,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from . import dns, endpoint, exits, paths, podman, providers, secrets, selection
-from .models import ContainerSpec, Exit, ExitInfo, ProviderRecord
+from .models import ContainerSpec, Exit, ExitInfo, Expose, ProviderRecord
 
 FORWARDER_PORT = 1080
 FORWARDER = f"127.0.0.1:{FORWARDER_PORT}"
@@ -408,7 +408,27 @@ def _options(method, ex: Exit) -> dict:
     return {"options": dict(ex.endpoint.options)} if takes else {}
 
 
+LENT_LABEL = "kiwi-proxy.lent"  # the gateway runs with a port lent for a session (acquire)
+
+
+def with_lent_port(ex: Exit) -> Exit:
+    """The exit with the host port its running gateway was lent for a session, when
+    it has none of its own: what its tunnel was, and has to be again, started with."""
+    if ex.expose:
+        return ex
+    labels = podman.labels(paths.gateway_name(ex.id))
+    bind, _, port = labels.get(paths.EXPOSE_LABEL, "").rpartition(":")
+    if not labels.get(LENT_LABEL) or not port.isdigit():
+        return ex
+    return ex.model_copy(update={"expose": Expose(bind=bind, port=int(port))})
+
+
 def _provider_up(prov, ctx, ex: Exit):
+    with exits.with_port(ex):
+        return _start_provider(prov, ctx, ex)
+
+
+def _start_provider(prov, ctx, ex: Exit):
     """Bring an exit's provider up: with its selection (only, never) for a module
     that takes one, in a container of its own for that selection."""
     sel = selection.for_exit(ex)
@@ -824,6 +844,7 @@ def _up(
     if not podman.available():
         raise GatewayError("podman not found")
     notes: list[str] = []
+    tex = ex  # what the tunnel of a VPN exit is started with
     if ex.endpoint.direct and ex.dns.mode != "resolver":
         raise GatewayError(f"exit {ex.name!r}: a direct exit resolves names itself (DNS: resolver)")
     if tunnel := tunnel_of(ex):
@@ -831,7 +852,11 @@ def _up(
             raise GatewayError(
                 f"exit {ex.name!r}: a VPN exit resolves names itself (DNS: resolver)"
             )
-        wanted = ex.expose.address if ex.expose else ""
+        if not replace:
+            # Up with a port lent for a session, and asked for without one: the same
+            # tunnel, not one with other settings.
+            tex = with_lent_port(ex)
+        wanted = tex.expose.address if tex.expose else ""
         holder = holder_of(ex)
         owner = holder if holder and podman.exists(holder) else tunnel  # who publishes the port
         if podman.is_running(owner) and podman.labels(owner).get(paths.EXPOSE_LABEL, "") != wanted:
@@ -861,7 +886,7 @@ def _up(
     pl = (
         reuse
         if reuse is not None and plan_still_good(reuse, ex)
-        else plan(ex, password, measure=measure)
+        else plan(tex, password, measure=measure)
     )
     notes += pl.notes
     resolver_cfg, resolv = prepare_dns(ex)
@@ -892,7 +917,7 @@ def _up(
         running_labels = podman.labels(spec.name)
         current = running_labels.get(paths.CONFIG_LABEL)
         same = current == spec.labels[paths.CONFIG_LABEL] or (
-            running_labels.get("kiwi-proxy.lent")
+            running_labels.get(LENT_LABEL)
             and running_labels.get(BASE_LABEL) == spec.labels[BASE_LABEL]
         )
         if same and not replace:
@@ -1316,7 +1341,7 @@ def maintain() -> list[str]:
         with lifecycle(ex.id):
             podman.rm(ctx.container_name(selection.lease_for(ex)))
             try:
-                _provider_up(prov, ctx, ex)
+                _provider_up(prov, ctx, with_lent_port(ex))
             except providers.ProviderError as exc:
                 done.append(f"{ex.name}: {why}; the tunnel did not come back: {exc}")
                 continue
@@ -1342,7 +1367,7 @@ def _heal_one(gw: dict, healed: list[str]) -> None:
             # the same namespace; the gateway and its members stay.
             try:
                 prov, manifest = providers.load(module)
-                _provider_up(prov, providers.context_for(module, manifest), ex)
+                _provider_up(prov, providers.context_for(module, manifest), with_lent_port(ex))
             except providers.ProviderError as exc:
                 healed.append(f"{gw['name']}: the VPN tunnel did not come back: {exc}")
                 return
