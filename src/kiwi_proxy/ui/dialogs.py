@@ -439,6 +439,16 @@ class ExitEditor(Adw.Dialog):
                 self.password_row.set_title("Password (empty: keep the stored one)")
             elif not ex.expose.loopback:
                 self.open_row.set_active(True)
+        elif held := exits.pending_expose(ex.id):
+            # Restored from another device, open to the network: shown, but off
+            # until the switch below is turned on here.
+            exp, device = held
+            self.expose_row.set_active(True)
+            self.bind_row.set_text(exp.bind)
+            self.port_row.set_value(exp.port)
+            self.open_row.set_subtitle(
+                f"was open on {device or 'another device'}; confirm for this one"
+            )
         self.resolve_row.set_selected([m for m, _l in RESOLVE_MODES].index(ex.dns.mode))
         for name, row in self.service_rows.items():
             row.set_active(name in ex.dns.services)
@@ -698,6 +708,8 @@ class ExitEditor(Adw.Dialog):
         bind = self.bind_row.get_text().strip() or "127.0.0.1"
         loopback = bind in ("127.0.0.1", "::1", "localhost") or bind.startswith("127.")
         self.open_row.set_visible(exposed and not authed and not loopback)
+        # RFC 1929: the user and password cross the network as they are.
+        self.auth_row.set_subtitle("" if loopback else "sent unencrypted: use a VPN or SSH tunnel")
         self.test_row.set_visible(self.module is None)
 
     def _say(self, text: str, *, error: bool = True) -> None:
@@ -849,27 +861,31 @@ class ExitEditor(Adw.Dialog):
                     expose=form["expose"],
                     expose_password=form["expose_password"],
                 )
-                created.socks_auth = form["socks_auth"]
-                exits.save(created)
+                if created.socks_auth != form["socks_auth"]:
+                    created.socks_auth = form["socks_auth"]
+                    exits.save(created)
                 if form["config"] is not None:
                     exits.set_config(created, form["config"])
                 return created
             if form["name"] != ex.name and exits.find_by_name(form["name"]):
                 raise exits.ExitError(f"an exit named {form['name']!r} already exists")
+            # Checked (collect), then written together with its passwords, or
+            # nothing: exits.commit puts everything back if a step fails.
+            changes: dict[str, str | None] = {}
             if form["endpoint"] is not ex.endpoint:
-                secrets.clear(ex.id, kind="endpoint")
-                if form["password"]:
-                    secrets.store(ex.id, form["password"], kind="endpoint")
+                changes["endpoint"] = form["password"] or None
             if form["expose"] is None or not form["expose"].username:
-                secrets.clear(ex.id, kind="expose")
+                changes["expose"] = None
             elif form["expose_password"]:
-                secrets.store(ex.id, form["expose_password"], kind="expose")
-            ex.name, ex.endpoint, ex.dns = form["name"], form["endpoint"], form["dns"]
-            ex.expose, ex.socks_auth = form["expose"], form["socks_auth"]
-            exits.save(ex)
+                changes["expose"] = form["expose_password"]
+            new = ex.model_copy(deep=True)
+            new.name, new.endpoint, new.dns = form["name"], form["endpoint"], form["dns"]
+            new.expose, new.socks_auth = form["expose"], form["socks_auth"]
+            exits.commit(new, changes)
+            exits.clear_pending_expose(new.id)
             if form["config"] is not None:
-                exits.set_config(ex, form["config"])
-            return ex
+                exits.set_config(new, form["config"])
+            return new
 
         def done(saved) -> None:
             self.close()
@@ -1016,6 +1032,8 @@ class ExitDetails(Adw.Dialog):
                 label = str(exc)
             up.add(_row(noun[:1].upper() + noun[1:], label))
         up.add(_row("Mode", gateway.MODES[gateway.mode(ex)]))
+        if held := exits.pending_expose(ex.id):
+            up.add(_row("Host port", f"{held[0].address} waits for your yes (Edit…)"))
         if gateway.image_pending(paths.gateway_name(ex.id)):
             up.add(_row("Gateway image", "a newer one waits; used when the exit next starts"))
         up.add(_row("Resolve through", _resolve_label(ex.dns)))

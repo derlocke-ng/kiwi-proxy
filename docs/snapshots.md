@@ -90,7 +90,15 @@ it is snapshotted first ("kept before a restore" in the history), and that one c
 be restored like any other.
 
 A restore is refused while the exit is up (take it down first), and when another
-exit on this device already has the same name.
+exit on this device already has the same name. A restore happens completely or
+not at all: if the keyring refuses a password, the exit stays as it was.
+
+**A host port open to the network waits for a yes.** An exit whose host port
+other machines can reach without a password is restored on another device with
+that port off. `show` and the exit's details say so; switch it on with
+`kiwi-proxy set NAME --expose ADDR:PORT --expose-open`, or with **Open to other
+machines** in **Edit…**. On the device the snapshot came from, it is restored
+as it was.
 
 ## The folder
 

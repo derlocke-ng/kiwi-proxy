@@ -7,8 +7,10 @@ name it always had and the consumer can find the exit again without a lookup tab
 
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import json
+import os
 import shutil
 import uuid
 from pathlib import Path
@@ -22,10 +24,53 @@ class ExitError(RuntimeError):
 
 
 def _write_json(path: Path, payload: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(payload)
-    tmp.replace(path)
+    """Whole or not at all, and private: a unique temporary file beside it, 0600,
+    then one rename. A new directory is 0700; an existing one is left as it is."""
+    import tempfile
+
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w") as f:  # mkstemp makes it 0600
+            f.write(payload)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+
+
+def commit(ex: Exit, changes: dict[str, str | None], *, new: bool = False) -> None:
+    """Save an exit and its passwords together, or neither: each secret kind in
+    `changes` is set (a value) or cleared (None), then the record is written. If
+    any step fails, the secrets and the record are put back as they were (a new
+    exit leaves nothing). Callers validate everything before calling this."""
+    path = paths.exit_dir(ex.id) / "exit.json"
+    old_record = path.read_text() if path.exists() else None
+    previous = {k: (None if new else secrets.lookup(ex.id, kind=k)) for k in changes}
+    done: list[str] = []
+    try:
+        for kind, value in changes.items():
+            if value is None:
+                secrets.clear(ex.id, kind=kind)
+            else:
+                secrets.store(ex.id, value, kind=kind, label=f"kiwi-proxy {ex.name} ({kind})")
+            done.append(kind)
+        save(ex)
+    except BaseException:
+        for kind in done:
+            with contextlib.suppress(Exception):
+                if previous[kind] is None:
+                    secrets.clear(ex.id, kind=kind)
+                else:
+                    secrets.store(ex.id, previous[kind], kind=kind)
+        if old_record is not None:
+            with contextlib.suppress(Exception):
+                _write_json(path, old_record)
+        elif new:
+            shutil.rmtree(paths.exit_dir(ex.id), ignore_errors=True)
+        raise
 
 
 def valid_name(name: str) -> bool:
@@ -140,6 +185,35 @@ def make_expose(
     return ex
 
 
+def open_expose(expose: Expose) -> bool:
+    """A host port other machines can reach, with no user: open to the network."""
+    return not expose.loopback and not expose.username
+
+
+def _pending_path(exit_id: str) -> Path:
+    return paths.exit_dir(exit_id) / "expose-pending.json"
+
+
+def set_pending_expose(exit_id: str, expose: Expose, device: str) -> None:
+    """A restored open host port, held back on this device until confirmed."""
+    _write_json(
+        _pending_path(exit_id),
+        json.dumps({"expose": expose.model_dump(mode="json"), "from": device}),
+    )
+
+
+def pending_expose(exit_id: str) -> tuple[Expose, str] | None:
+    try:
+        data = json.loads(_pending_path(exit_id).read_text())
+        return Expose.model_validate(data["expose"]), str(data.get("from", ""))
+    except (OSError, ValueError, KeyError):
+        return None
+
+
+def clear_pending_expose(exit_id: str) -> None:
+    _pending_path(exit_id).unlink(missing_ok=True)
+
+
 def _new_exit_dns() -> DnsConfig:
     from . import prefs  # late: prefs imports dns, which may import this module
 
@@ -176,11 +250,12 @@ def create(
         owner=owner,
         notes=notes,
     )
-    save(ex)
+    changes: dict[str, str | None] = {}
     if password:
-        secrets.store(ex.id, password, kind="endpoint", label=f"kiwi-proxy {name}")
+        changes["endpoint"] = password
     if expose_password:
-        secrets.store(ex.id, expose_password, kind="expose", label=f"kiwi-proxy {name} (host)")
+        changes["expose"] = expose_password
+    commit(ex, changes, new=True)
     return ex
 
 

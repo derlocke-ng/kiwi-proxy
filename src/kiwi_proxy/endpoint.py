@@ -29,6 +29,20 @@ class EndpointError(RuntimeError):
 ProxyError = EndpointError
 
 
+def redact(spec: str) -> str:
+    """The endpoint as it may be shown: a password in it becomes ***."""
+    if "://" in spec:
+        scheme, _, rest = spec.partition("://")
+        cred, at, hostpart = rest.rpartition("@")
+        if at and ":" in cred:
+            return f"{scheme}://{cred.split(':', 1)[0]}:***@{hostpart}"
+        return spec
+    parts = spec.split(":")
+    if len(parts) >= 4:
+        parts[3:] = ["***"]
+    return ":".join(parts)
+
+
 def parse(spec: str) -> tuple[Endpoint, str | None]:
     """Accepts socks5://user:pass@host:port, http(s)://…, and host:port[:user:pass].
 
@@ -44,12 +58,16 @@ def parse(spec: str) -> tuple[Endpoint, str | None]:
         url = urlparse(spec)
         if url.scheme not in ("socks5", "socks5h", "http", "https"):
             raise EndpointError(f"unsupported scheme {url.scheme!r}")
-        if not url.hostname or not url.port:
-            raise EndpointError(f"missing host or port in {spec!r}")
+        try:
+            port = url.port
+        except ValueError:
+            port = None
+        if not url.hostname or not port:
+            raise EndpointError(f"missing host or port in {redact(spec)!r}")
         return (
             Endpoint(
                 host=url.hostname,
-                port=url.port,
+                port=port,
                 username=url.username,
                 has_password=bool(url.password),
             ),
@@ -57,7 +75,7 @@ def parse(spec: str) -> tuple[Endpoint, str | None]:
         )
     m = VENDOR_RE.match(spec)
     if not m:
-        raise EndpointError(f"cannot parse endpoint {spec!r}")
+        raise EndpointError(f"cannot parse endpoint {redact(spec)!r}")
     return (
         Endpoint(
             host=m["host"],

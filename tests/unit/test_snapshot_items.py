@@ -214,3 +214,85 @@ def test_a_kept_passphrase_is_looked_up_once(tmp_path, monkeypatch):
     for _ in range(3):
         snapshots.folder()
     assert len(calls) == 1
+
+
+# ------------------------------------------------- S1: restores all or nothing
+def test_a_restore_whose_keyring_fails_leaves_the_exit_as_it_was(tmp_path, monkeypatch):
+    two_devices(tmp_path, monkeypatch)
+    ex = exits.create("work", Endpoint(host="10.64.0.1", port=1080, username="u"), password="old")
+    first = items.take_exit(ex)
+    secrets.store(ex.id, "newer")
+    ex.notes = "changed here"
+    exits.save(ex)
+    snapshots.mark_changed("exit", ex.id)
+    before = (paths.exit_dir(ex.id) / "exit.json").read_text()
+    real = secrets.store
+
+    def broken(exit_id, value, **k):
+        if value == "old":
+            raise OSError("the keyring is locked (fake)")
+        return real(exit_id, value, **k)
+
+    monkeypatch.setattr(secrets, "store", broken)
+    with pytest.raises(OSError):
+        items.restore_exit(ex.id, first.id)
+    assert (paths.exit_dir(ex.id) / "exit.json").read_text() == before
+    assert secrets.lookup(ex.id) == "newer"
+    assert snapshots.relation("exit", ex.id, here=True).state != "same"
+
+
+def test_a_module_restore_whose_secret_fails_keeps_the_old_settings(tmp_path, monkeypatch):
+    two_devices(tmp_path, monkeypatch)
+    fake = FakeSecrets(monkeypatch)
+    monkeypatch.setattr(podman, "secret_rm", lambda n: fake.store.pop(n, None))
+    state = paths.module_state_dir("mysterium")
+    (state / "myst").mkdir(parents=True)
+    (state / "myst" / "kf-consumer-id").write_text("0xold\n")
+    fake.store["kf-mod-mysterium-passphrase"] = "old pass"
+    first = items.take_module("mysterium")
+    (state / "myst" / "kf-consumer-id").write_text("0xnew\n")
+    fake.store["kf-mod-mysterium-passphrase"] = "new pass"
+
+    def broken(n, v):
+        raise OSError("podman secret create failed (fake)")
+
+    monkeypatch.setattr(podman, "secret_set", broken)
+    with pytest.raises(OSError):
+        items.restore_module("mysterium", first.id)
+    assert (state / "myst" / "kf-consumer-id").read_text() == "0xnew\n"
+    assert fake.store == {"kf-mod-mysterium-passphrase": "new pass"}
+    assert not [p for p in state.parent.iterdir() if p.name.startswith(".mysterium.old")]
+
+
+def test_an_open_host_port_waits_for_a_yes_on_another_device(tmp_path, monkeypatch, capsys):
+    shared = two_devices(tmp_path, monkeypatch)
+    ex = exits.create(
+        "lan", Endpoint(host="10.64.0.1", port=1080), expose=Expose(bind="0.0.0.0", port=1081)
+    )
+    meta = items.take_exit(ex)
+    # Restoring on the device it came from keeps it as it was.
+    items.restore_exit(ex.id, meta.id)
+    assert exits.load(ex.id).expose is not None
+
+    device(tmp_path, monkeypatch, "titan")
+    snapshots.setup(shared, PASS, device_name="titan")
+    restored = items.restore_exit(ex.id, meta.id)
+    assert restored.expose is None, "not open to titan's network without a yes"
+    held, source = exits.pending_expose(ex.id)
+    assert held.address == "0.0.0.0:1081" and source == "lime"
+    monkeypatch.setattr(gateway, "mode", lambda e: "sealed", raising=False)
+    cli.main(["set", "lan", "--expose", "0.0.0.0:1081", "--expose-open"])
+    assert exits.load(ex.id).expose.address == "0.0.0.0:1081"
+    assert exits.pending_expose(ex.id) is None
+
+
+def test_a_snapshot_taken_before_s1_still_restores(tmp_path, monkeypatch):
+    """Snapshots carry exit.json and secrets.json as before: nothing in their
+    format changed, so one from an older version restores."""
+    two_devices(tmp_path, monkeypatch)
+    ex = exits.create("old", Endpoint(host="10.64.0.1", port=1080, username="u"), password="p")
+    meta = items.take_exit(ex)
+    exits.delete(ex.id)
+    secrets.clear(ex.id)
+    assert items.restore_exit(ex.id, meta.id).name == "old"
+    assert secrets.lookup(ex.id) == "p"

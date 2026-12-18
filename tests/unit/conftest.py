@@ -47,6 +47,7 @@ def empty_podman(monkeypatch):
     from kiwi_proxy import podman
 
     monkeypatch.setattr(podman, "available", lambda: True)
+    monkeypatch.setattr(podman, "version", lambda: "podman version 5 (empty_podman)")
     monkeypatch.setattr(podman, "ps", lambda all_=True, labels=None: [])
     monkeypatch.setattr(podman, "exists", lambda name: False)
     monkeypatch.setattr(podman, "is_running", lambda name: False)

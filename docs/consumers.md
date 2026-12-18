@@ -72,7 +72,8 @@ gateway.down(ex.id)                               # gone, with everyone inside
 | `gateway.plan(ex, password, measure=)` | the upstream without starting anything (pre-flight) |
 | `gateway.gateway_spec(...)`, `gateway.write_resolv_conf(ex)` | building blocks, for a consumer with special needs |
 | `gateway.reap()`, `gateway.reconcile()` | housekeeping, safe at any time |
-| `endpoint.parse(spec)` | `socks5://…`, `host:port:user:pass` → `(Endpoint, password)` |
+| `endpoint.parse(spec)` | `socks5://…`, `host:port:user:pass` → `(Endpoint, password)`; errors show `endpoint.redact(spec)` |
+| `exits.commit(ex, {kind: password or None})` | save an exit and its passwords together; everything is put back if a step fails |
 | `providers.*` | modules: `discover`, `load`, `context_for`, `manages` |
 | `setup.run(progress)` | build the gateway image, DNS data, module images |
 

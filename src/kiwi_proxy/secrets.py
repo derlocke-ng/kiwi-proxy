@@ -13,6 +13,7 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+from pathlib import Path
 
 from . import paths
 
@@ -26,6 +27,22 @@ def backend() -> str:
     if forced in ("keyring", "file"):
         return forced
     return "keyring" if shutil.which("secret-tool") else "file"
+
+
+def usable() -> tuple[bool, str]:
+    """Can the selected backend be used here, and if not, why (doctor). Asks
+    nothing of the keyring itself, which could pop up an unlock prompt."""
+    if backend() == "file":
+        return True, ""
+    if not shutil.which("secret-tool"):
+        return False, "secret-tool is not installed"
+    if not os.environ.get("DBUS_SESSION_BUS_ADDRESS") and not os.environ.get("XDG_RUNTIME_DIR"):
+        return False, "no session bus here (an SSH login?)"
+    if not os.environ.get("DBUS_SESSION_BUS_ADDRESS"):
+        bus = Path(os.environ["XDG_RUNTIME_DIR"]) / "bus"
+        if not bus.exists():
+            return False, "no session bus here (an SSH login?)"
+    return True, ""
 
 
 def available() -> bool:
@@ -46,11 +63,19 @@ def store(exit_id: str, password: str, *, kind: str = "endpoint", label: str | N
     if kind not in KINDS:
         raise ValueError(f"unknown secret kind {kind!r}")
     if backend() == "file":
+        import tempfile
+
         path = _file(exit_id, kind)
         path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w") as fh:
-            fh.write(password)
+        # Whole or not at all: a crash mid-write must not leave half a password.
+        fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w") as fh:
+                fh.write(password)
+            os.replace(tmp, path)
+        except BaseException:
+            Path(tmp).unlink(missing_ok=True)
+            raise
         return
     subprocess.run(  # noqa: S603
         [

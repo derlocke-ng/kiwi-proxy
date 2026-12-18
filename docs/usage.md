@@ -30,8 +30,8 @@ TCP and UDP through its tunnel, and a [Direct exit](#direct-exits).
 ## Add an exit
 
 ```bash
-kiwi-proxy add work socks5://user:pass@proxy.example.net:1080
-kiwi-proxy add backup proxy.example.net:1080:user:pass
+kiwi-proxy add work socks5://user@proxy.example.net:1080 --ask-password
+kiwi-proxy add backup proxy.example.net:1080:user --password-stdin < password.txt
 kiwi-proxy list
 ```
 
@@ -47,12 +47,29 @@ An endpoint is the address of the upstream. You can write it in these forms:
 port, user and password are read. The upstream must still be a SOCKS5 proxy:
 kiwi-proxy does not speak HTTP to it.
 
+Give the upstream's password in one of three ways:
+
+- `--ask-password`: you are asked for it, and it isn't shown as you type.
+- `--password-stdin`: one line of standard input, for scripts. Only one
+  option of a command can read standard input.
+- In the endpoint itself, `socks5://user:pass@host:port`. This still works,
+  but the password then shows up in your shell's history and, while the
+  command runs, in the process list.
+
+An endpoint that can't be read is reported with its password replaced by
+`***`.
+
 The password never goes into the exit's file. kiwi-proxy stores it in your
 desktop keyring through `secret-tool`. On a machine without a keyring, for
 example a server you reach over SSH, it stores it in a file under
 `~/.config/kiwi-proxy/secrets` that only your user can read.
 `KIWI_PROXY_SECRETS=keyring` or `KIWI_PROXY_SECRETS=file` forces one of the
-two.
+two. `kiwi-proxy doctor` says which one is chosen, and whether it can be used
+here: a keyring needs a desktop session.
+
+An exit and its passwords are saved together or not at all. If the keyring
+refuses a password, or an option turns out to be wrong, the exit stays as it
+was. The exit's files are readable only by your user.
 
 A new exit starts with the DNS settings from your preferences (see
 [DNS and ad-blocking](dns.md#preferences-for-new-exits)). `--notes TEXT` adds a
@@ -119,7 +136,9 @@ The port listens on `127.0.0.1` unless you give another address. An address
 that other machines can reach needs one of these:
 
 - `--expose-user NAME`: the port demands this user and a password, which you
-  are asked for (or which `--expose-password-stdin` reads).
+  are asked for (or which `--expose-password-stdin` reads). SOCKS5 sends this
+  user and password unencrypted. Off this machine, use the port only over a
+  network you protect, such as a VPN or an SSH tunnel.
 - `--expose-open`: you confirm that the port may be open without a password.
 
 The port is a second listener of the same forwarder inside the gateway, so
@@ -172,7 +191,7 @@ second one.
 ## Change and remove an exit
 
 ```bash
-kiwi-proxy set work --endpoint socks5://user:pass@other.example.net:1080
+kiwi-proxy set work --endpoint socks5://user@other.example.net:1080 --ask-password
 kiwi-proxy set work --expose 1083
 kiwi-proxy up --replace work
 kiwi-proxy rm work

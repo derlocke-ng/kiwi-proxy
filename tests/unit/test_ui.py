@@ -919,3 +919,27 @@ def test_the_exit_dialog_picks_a_wallet_by_name(monkeypatch):
     assert row.get_selected() == 2 and row.get_text() == "0xbb"
     row.set_text("0xdeadbeef00")
     assert row.get_text() == "0xdeadbeef00", "a removed wallet stays until changed"
+
+
+def test_a_held_back_open_port_is_shown_but_needs_the_switch():
+    from kiwi_proxy import exits
+    from kiwi_proxy.models import Endpoint
+
+    ex = exits.create("lan", Endpoint(host="10.64.0.1", port=1080))
+    exits.set_pending_expose(ex.id, Expose(bind="0.0.0.0", port=1081), "lime")
+    ed = _editor(exits.load(ex.id))
+    assert ed.expose_row.get_active() and ed.bind_row.get_text() == "0.0.0.0"
+    assert not ed.open_row.get_active() and "lime" in ed.open_row.get_subtitle()
+    with pytest.raises(ValueError, match="other machines"):
+        ed.collect()
+    ed.open_row.set_active(True)
+    assert ed.collect()["expose"].address == "0.0.0.0:1081"
+
+
+def test_a_password_on_a_reachable_port_says_it_travels_unencrypted():
+    ed = _editor()
+    ed.expose_row.set_active(True)
+    ed.bind_row.set_text("10.8.0.25")
+    assert "unencrypted" in ed.auth_row.get_subtitle()
+    ed.bind_row.set_text("127.0.0.1")
+    assert not ed.auth_row.get_subtitle()

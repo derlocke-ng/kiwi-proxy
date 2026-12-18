@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+- **Upstream passwords without the command line:** `add`, `set --endpoint` and
+  `test` take `--ask-password` (asked, unechoed) or `--password-stdin`. A
+  password in the endpoint still works. Two options reading stdin at once are
+  refused, and so is a password given two ways. An endpoint that can't be read
+  is reported with its password as `***`.
+- **An exit is saved with its passwords, or not at all.** `add`, `set`, the
+  Edit dialog and a snapshot restore check every field first, then write; if
+  the keyring or the disk fails on the way, the exit and its passwords are put
+  back as they were (a new exit leaves nothing). A module restore puts its
+  folder and secrets back the same way.
+- **Private files:** exit records and file-backed secrets are written whole
+  (a unique temporary file, then one rename) and readable only by you (0600;
+  0700 for folders kiwi-proxy creates). Existing folders keep their mode.
+- **A restored host port open to the network waits for a yes** on a device
+  other than the one it came from. `show` and the details say so.
+- `doctor` says whether the chosen secret store can be used here (a keyring
+  needs a session bus), not only which one it is.
+- A host port with a user, on an address other machines reach, says that
+  SOCKS5 sends that user and password unencrypted.
+
 - **The gateway image is based on Fedora 45.** Fedora 43 reached its end of
   life on 2 December 2026.
 - **A gateway running on an older image says so** (`show`, the reuse note of

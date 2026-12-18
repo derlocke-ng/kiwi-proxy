@@ -48,7 +48,7 @@ needs and every file it writes.
 ## Quick start
 
 ```bash
-kiwi-proxy add work socks5://user:pass@proxy.example.net:1080 --expose 1081
+kiwi-proxy add work socks5://user@proxy.example.net:1080 --ask-password --expose 1081
 kiwi-proxy up work
 curl --proxy socks5h://127.0.0.1:1081 https://ifconfig.co/json
 kiwi-proxy down work

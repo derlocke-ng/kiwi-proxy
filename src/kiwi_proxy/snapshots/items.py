@@ -12,6 +12,7 @@ over a different exit of the same name.
 
 from __future__ import annotations
 
+import contextlib
 import fnmatch
 import json
 import os
@@ -60,6 +61,13 @@ def auto_exit(ex: Exit) -> str | None:
     return auto(EXIT, ex.id, ex.name, _exit_fill(ex), extra=_exit_extra(ex))
 
 
+def _here() -> str:
+    from . import load_settings
+
+    s = load_settings()
+    return s.device_name if s else ""
+
+
 def restore_exit(item: str, sid: str) -> Exit:
     """Restore exit `item` (its id) from snapshot `sid`. Refused while its gateway
     is up, and when another exit here already has its name."""
@@ -79,12 +87,18 @@ def restore_exit(item: str, sid: str) -> Exit:
                 f"an exit named {restored.name} already exists here; rename one of them first"
             )
         passwords = json.loads((staging / "secrets.json").read_text())
-        exits.save(restored)
-        secrets.clear(restored.id)
-        for kind, value in passwords.items():
-            if value and kind in secrets.KINDS:
-                label = f"kiwi-proxy {restored.name}" + (" (host)" if kind == "expose" else "")
-                secrets.store(restored.id, value, kind=kind, label=label)
+        # A host port open to the network without a user is not switched on, on
+        # another device, by a restore: it waits for the owner to confirm it
+        # there (kiwi-proxy set NAME --expose … --expose-open).
+        held_back = None
+        if restored.expose and exits.open_expose(restored.expose) and meta.device != _here():
+            held_back, restored.expose = restored.expose, None
+        changes = {k: (passwords.get(k) or None) for k in secrets.KINDS}
+        if held_back is not None:
+            changes["expose"] = None
+        exits.commit(restored, changes, new=not exits.exists(restored.id))
+        if held_back is not None:
+            exits.set_pending_expose(restored.id, held_back, meta.device)
 
     keep = (lambda: take_exit(exits.load(item), aside=True)) if here else None
     restore(EXIT, item, sid, apply, here=here, keep_current=keep)
@@ -194,17 +208,30 @@ def restore_module(name: str, sid: str) -> None:
         old = target.with_name(f".{target.name}.old-{os.urandom(4).hex()}")
         if target.exists():
             os.rename(target, old)
+        values = json.loads((staging / "secrets.json").read_text())
+        prefix = _module_secret_prefix(name)
+        existing = set(podman.secret_names(prefix))
+        previous = {k: podman.secret_value(prefix + k) for k in values if prefix + k in existing}
+        written: list[str] = []
         try:
             os.rename(incoming, target)
-        except OSError:
+            for key, value in values.items():
+                podman.secret_set(prefix + key, value)
+                written.append(key)
+        except BaseException:
+            # Put back what was there: the secrets first, then the folder.
+            for key in written:
+                with contextlib.suppress(Exception):
+                    if key in previous:
+                        podman.secret_set(prefix + key, previous[key])
+                    else:
+                        podman.secret_rm(prefix + key)
+            if target.exists() and old.exists():
+                shutil.rmtree(target, ignore_errors=True)
             if old.exists():
                 os.rename(old, target)
             raise
         shutil.rmtree(old, ignore_errors=True)
-        values = json.loads((staging / "secrets.json").read_text())
-        prefix = _module_secret_prefix(name)
-        for key, value in values.items():
-            podman.secret_set(prefix + key, value)
 
     keep = (lambda: take_module(name, aside=True)) if here else None
     paths.modules_state_dir().mkdir(parents=True, exist_ok=True)

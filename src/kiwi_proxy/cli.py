@@ -9,6 +9,7 @@ import getpass
 import json
 import os
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -107,6 +108,44 @@ def parse_expose(spec: str) -> tuple[str, int]:
     return host or "127.0.0.1", int(port)
 
 
+STDIN_READERS = (
+    ("password_stdin", "--password-stdin"),
+    ("expose_password_stdin", "--expose-password-stdin"),
+    ("login_password_stdin", "--login-password-stdin"),
+    ("passphrase_stdin", "--passphrase-stdin"),
+)
+
+
+def _one_stdin(a: argparse.Namespace) -> None:
+    """stdin is one stream: two options reading it would split it by guesswork."""
+    asked = [flag for attr, flag in STDIN_READERS if getattr(a, attr, False)]
+    if len(asked) > 1:
+        raise ValueError(f"only one option can read stdin, not {' and '.join(asked)}")
+
+
+def _endpoint_password(a: argparse.Namespace, inline: str | None) -> str | None:
+    """The upstream's password: asked unechoed (--ask-password), one line of
+    stdin (--password-stdin), or as written in the endpoint, which stays allowed
+    but puts it in the command line and the shell's history."""
+    stdin, ask = getattr(a, "password_stdin", False), getattr(a, "ask_password", False)
+    if (stdin or ask) and (inline or (stdin and ask)):
+        raise ValueError(
+            "give the upstream password one way: in the endpoint, --ask-password or "
+            "--password-stdin"
+        )
+    if stdin:
+        password = sys.stdin.readline().rstrip("\n")
+        if not password:
+            raise ValueError("--password-stdin: nothing on stdin")
+        return password
+    if ask:
+        password = getpass.getpass("upstream password: ")
+        if not password:
+            raise ValueError("no password typed")
+        return password
+    return inline
+
+
 def _expose_from_args(a: argparse.Namespace) -> tuple[Expose | None, str | None]:
     if not a.expose:
         return None, None
@@ -123,6 +162,11 @@ def _expose_from_args(a: argparse.Namespace) -> tuple[Expose | None, str | None]
         )
     except ValueError as exc:
         raise ValueError(f"{exc} (--expose-user, or --expose-open)") from exc
+    if ex.username and not ex.loopback:
+        _p(
+            "note: SOCKS5 sends the host port's user and password unencrypted (RFC 1929): "
+            "off this machine, use it only over a network you protect (a VPN, an SSH tunnel)"
+        )
     return ex, password
 
 
@@ -190,8 +234,17 @@ def _dns_from_args(a: argparse.Namespace, base: DnsConfig | None = None) -> DnsC
 
 # ------------------------------------------------------------------ commands
 def cmd_add(a: argparse.Namespace) -> int:
+    try:
+        _one_stdin(a)
+    except ValueError as exc:
+        return _fail(str(exc))
     if a.endpoint:
-        ep, password = endpoint.parse(a.endpoint)
+        try:
+            ep, password = endpoint.parse(a.endpoint)
+            password = _endpoint_password(a, password)
+        except (endpoint.EndpointError, ValueError) as exc:
+            return _fail(str(exc))
+        ep.has_password = bool(password)
         ep.module, ep.lease, ep.country = a.module, a.lease, a.country
     elif a.module:
         try:
@@ -233,15 +286,21 @@ def cmd_add(a: argparse.Namespace) -> int:
             f"a {a.module} exit needs its config: --config FILE "
             "(a WireGuard .conf or an OpenVPN .ovpn)"
         )
-    ex = exits.create(
-        a.name,
-        ep,
-        password=password,
-        dns=dns_cfg,
-        expose=expose,
-        expose_password=expose_password,
-        notes=a.notes or "",
-    )
+    try:
+        ex = exits.create(
+            a.name,
+            ep,
+            password=password,
+            dns=dns_cfg,
+            expose=expose,
+            expose_password=expose_password,
+            notes=a.notes or "",
+        )
+    except (exits.ExitError, OSError, subprocess.CalledProcessError) as exc:
+        # Nothing was kept (exits.commit put everything back); the message
+        # names what failed, never a password.
+        return _fail(f"{a.name} was not added: {type(exc).__name__}: {exc}"
+                     if not isinstance(exc, exits.ExitError) else str(exc))  # fmt: skip
     if a.socks_auth:
         ex.socks_auth = a.socks_auth
         exits.save(ex)
@@ -335,6 +394,12 @@ def cmd_show(a: argparse.Namespace) -> int:
     _p(f"  id        {ex.id}")
     _p(f"  gateway   {paths.gateway_name(ex.id)}")
     _p(f"  mode      {gateway.MODES[gateway.mode(ex)]}")
+    if held := exits.pending_expose(ex.id):
+        exp, device = held
+        _p(
+            f"  host port {exp.address}, open to the network without a user, from {device or 'another device'}: "
+            f"not on here until you say so: kiwi-proxy set {ex.name} --expose {exp.address} --expose-open"
+        )
     _p(
         f"  endpoint  {ex.endpoint.label}{' (user ' + ex.endpoint.username + ')' if ex.endpoint.username else ''}"
     )
@@ -381,32 +446,41 @@ def cmd_show(a: argparse.Namespace) -> int:
 
 
 def cmd_set(a: argparse.Namespace) -> int:
+    """Everything is worked out and checked on a copy first; then the exit and
+    its passwords are written together (exits.commit), or nothing is."""
     ex = exits.resolve_ref(a.ref)
-    if a.endpoint:
-        ep, password = endpoint.parse(a.endpoint)
-        ep.module, ep.lease, ep.country = (
-            a.module or ex.endpoint.module,
-            a.lease or ex.endpoint.lease,
-            a.country or ex.endpoint.country,
-        )
-        ex.endpoint = ep
-        secrets.clear(ex.id, kind="endpoint")
-        if password:
-            secrets.store(ex.id, password, kind="endpoint")
-    elif (
-        a.module
-        or a.lease
-        or a.opt
-        or a.country is not None
-        or a.never is not None
-        or a.node is not None
-    ):
-        module = a.module or ex.endpoint.module
-        if not module:
-            return _fail("--lease/--country/--never/--node need a module-backed exit (or --module)")
-        try:
+    new = ex.model_copy(deep=True)
+    changes: dict[str, str | None] = {}
+    try:
+        _one_stdin(a)
+        if a.endpoint:
+            ep, password = endpoint.parse(a.endpoint)
+            password = _endpoint_password(a, password)
+            ep.has_password = bool(password)
+            ep.module, ep.lease, ep.country = (
+                a.module or ex.endpoint.module,
+                a.lease or ex.endpoint.lease,
+                a.country or ex.endpoint.country,
+            )
+            new.endpoint = ep
+            changes["endpoint"] = password  # None clears the old one
+        elif getattr(a, "password_stdin", False) or getattr(a, "ask_password", False):
+            raise ValueError("--password-stdin and --ask-password go with --endpoint")
+        elif (
+            a.module
+            or a.lease
+            or a.opt
+            or a.country is not None
+            or a.never is not None
+            or a.node is not None
+        ):
+            module = a.module or ex.endpoint.module
+            if not module:
+                raise ValueError(
+                    "--lease/--country/--never/--node need a module-backed exit (or --module)"
+                )
             kept = dict(ex.endpoint.options) if ex.endpoint.module == module else {}
-            ex.endpoint = _module_endpoint(
+            new.endpoint = _module_endpoint(
                 module,
                 lease=a.lease or ex.endpoint.lease,
                 country=a.country
@@ -414,32 +488,32 @@ def cmd_set(a: argparse.Namespace) -> int:
                 else (None if selection.supports(module) else ex.endpoint.country),
                 base=ex.endpoint,
             )
-            _apply_lists(ex.endpoint, a)
-            ex.endpoint.options = providers.clean_options(module, {**kept, **_opts(a)})
-        except (ValueError, providers.ProviderError) as exc:
-            return _fail(str(exc))
-    try:
+            _apply_lists(new.endpoint, a)
+            new.endpoint.options = providers.clean_options(module, {**kept, **_opts(a)})
         if a.no_expose:
-            ex.expose = None
-            secrets.clear(ex.id, kind="expose")
+            new.expose = None
+            changes["expose"] = None
         elif a.expose:
-            ex.expose, expose_password = _expose_from_args(a)
-            secrets.clear(ex.id, kind="expose")
-            if expose_password:
-                secrets.store(ex.id, expose_password, kind="expose")
-        ex.dns = _dns_from_args(a, ex.dns)
-    except ValueError as exc:
+            new.expose, expose_password = _expose_from_args(a)
+            changes["expose"] = expose_password
+        new.dns = _dns_from_args(a, ex.dns)
+    except (ValueError, endpoint.EndpointError, providers.ProviderError) as exc:
         return _fail(str(exc))
     if a.notes is not None:
-        ex.notes = a.notes
+        new.notes = a.notes
     if a.socks_auth:
-        ex.socks_auth = a.socks_auth
-    exits.save(ex)
+        new.socks_auth = a.socks_auth
+    exits.commit(new, changes)
+    if a.expose or a.no_expose:
+        exits.clear_pending_expose(new.id)
+    up = gateway.is_up(ex.id)
     _p(
-        f"{ex.name} saved"
-        + (f" — `kiwi-proxy up --replace {ex.name}` applies it now" if gateway.is_up(ex.id) else "")
+        f"{new.name} saved"
+        + (f" — `kiwi-proxy up --replace {new.name}` applies it now" if up else "")
     )
-    if note := snapshot_items.auto_exit(ex):
+    if up and any(v is not None for v in changes.values()):
+        _p("  a new password applies when the gateway next starts")
+    if note := snapshot_items.auto_exit(new):
         _p(f"  {note}")
     return 0
 
@@ -546,7 +620,11 @@ def cmd_check(a: argparse.Namespace) -> int:
 
 
 def cmd_test(a: argparse.Namespace) -> int:
-    ep, password = endpoint.parse(a.endpoint)
+    try:
+        ep, password = endpoint.parse(a.endpoint)
+        password = _endpoint_password(a, password)
+    except (endpoint.EndpointError, ValueError) as exc:
+        return _fail(str(exc))
     info = endpoint.preflight(ep, password)
     if a.json:
         return _json(info.model_dump(mode="json"))
@@ -1078,9 +1156,10 @@ def cmd_doctor(a: argparse.Namespace) -> int:
     _p(f"podman        {podman.version() if podman.available() else 'MISSING'}")
     ok &= podman.available()
     store = secrets.backend()
-    _p(
-        f"secrets       {'keyring (secret-tool)' if store == 'keyring' else f'files in {paths.secrets_dir()}'}"
-    )
+    can, why = secrets.usable()
+    where = "keyring (secret-tool)" if store == "keyring" else f"files in {paths.secrets_dir()}"
+    _p(f"secrets       {where}" + ("" if can else f" — not usable: {why}; KIWI_PROXY_SECRETS=file"))
+    ok &= can
     stamps = dns.load_stamps()
     _p(f"dns stamps    {len(stamps) or 'none — run `kiwi-proxy dns sync`'}")
     if bad := exits.problems():
@@ -1399,6 +1478,16 @@ def _endpoint_args(p: argparse.ArgumentParser) -> None:
     )
 
 
+def _password_args(p: argparse.ArgumentParser) -> None:
+    g = p.add_mutually_exclusive_group()
+    g.add_argument(
+        "--ask-password", action="store_true", help="ask for the upstream's password, unechoed"
+    )
+    g.add_argument(
+        "--password-stdin", action="store_true", help="read the upstream's password from stdin"
+    )
+
+
 def _expose_args(p: argparse.ArgumentParser) -> None:
     p.add_argument(
         "--expose",
@@ -1451,6 +1540,7 @@ def build_parser() -> argparse.ArgumentParser:
         "endpoint", nargs="?", help="socks5://user:pass@host:port, host:port[:user:pass]"
     )
     _endpoint_args(ad)
+    _password_args(ad)
     _expose_args(ad)
     _dns_args(ad)
     ad.add_argument("--notes")
@@ -1475,6 +1565,7 @@ def build_parser() -> argparse.ArgumentParser:
     se.add_argument("ref")
     se.add_argument("--endpoint")
     _endpoint_args(se)
+    _password_args(se)
     _expose_args(se)
     se.add_argument("--no-expose", action="store_true", help="stop publishing it on the host")
     _dns_args(se)
@@ -1528,6 +1619,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     t = sub.add_parser("test", help="probe an endpoint without creating anything")
     t.add_argument("endpoint")
+    _password_args(t)
     t.add_argument("--json", action="store_true")
     t.set_defaults(func=cmd_test)
 
