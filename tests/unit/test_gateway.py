@@ -1195,3 +1195,49 @@ def test_a_plan_that_no_longer_holds_is_made_again(new_exit, fake, monkeypatch, 
     assert not gateway.plan_still_good(pre, ex)
     gateway.up(ex, measure=False, reuse=pre)
     assert len(starts) == 2
+
+
+# ------------------------------------------- a tunnel into a used namespace
+def _vpn_up(new_exit, fake):
+    install_vpn_module()
+    ex = new_exit(module="fakevpn", lease="x1", port=0)
+    exits.save(ex)
+    gw = gateway.up(ex, measure=False)
+    tunnel = paths.provider_container_name("fakevpn", "x1")
+    holder = paths.provider_container_name("fakevpn-ns", "x1")
+    return ex, gw, tunnel, holder
+
+
+def test_a_used_namespace_is_cleared_before_the_next_tunnel(new_exit, fake, stamps):
+    """A killed WireGuard tunnel leaves its interface, rules and tables; the next
+    one failed on "file exists" (sh3 test VM, 18 Dec 2026)."""
+    ex, gw, tunnel, holder = _vpn_up(new_exit, fake)
+    assert f"{holder}-clear" not in fake.started, "a new namespace has nothing to clear"
+    fake.containers[tunnel]["running"] = False
+    gateway.heal()
+    assert fake.started[-2:] == [f"{holder}-clear", tunnel]
+    assert f"{holder}-clear" not in fake.containers, "it runs once and is removed"
+
+
+def test_clearing_never_touches_the_firewall():
+    from kiwi_proxy.providers.base import CLEAR_NAMESPACE
+
+    assert not any(w in CLEAR_NAMESPACE for w in ("nft", "iptables"))
+    assert "lo|eth0" in CLEAR_NAMESPACE
+
+
+def test_a_tunnel_that_does_not_come_back_leaves_the_holder_for_the_next_try(
+    new_exit, fake, stamps, monkeypatch
+):
+    from kiwi_proxy.providers import base
+
+    ex, gw, tunnel, holder = _vpn_up(new_exit, fake)
+    fake.containers[tunnel]["running"] = False
+
+    def never(self, *a, **k):
+        raise base.ProviderError("no answer")
+
+    monkeypatch.setattr(base.TunnelProvider, "_await_tunnel", never)
+    assert "did not come back" in gateway.heal()[0]
+    assert tunnel not in fake.containers
+    assert fake.containers[holder]["running"] and fake.containers[gw.name]["running"]

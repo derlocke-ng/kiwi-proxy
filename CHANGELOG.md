@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **An exit with ad-blocking off starts.** Its resolver was told to read a
+  blocklist that is not there, and exited.
+
 - The gateway's resolver says outright that it uses no plain DNS: it never
   asks the system resolver (`ignore_system_dns`) and doesn't wait for a route
   to a plain DNS server at start (`netprobe_timeout = 0`). Its stamps carry
@@ -12,7 +15,9 @@
   join it. When the tunnel dies, its firewall rules stay in the namespace (no
   leak), and `heal` (run by the windows) starts a new tunnel into the same
   namespace: the gateway, the browsers and the boxes on it stay and simply
-  reconnect. Exits started by an earlier version keep their layout (and fail
+  reconnect. What the dead tunnel left (a WireGuard interface, routing rules and
+  tables) is cleared first, never its firewall; a tunnel that does not come back
+  leaves the sealed namespace for the next try. Exits started by an earlier version keep their layout (and fail
   closed as before) until they are started again.
 - **`kiwi-proxy maintain`**, run by the daily timer: a running tunnel that
   needs a fresh start before it fails gets one, inside its holder (vpn: a

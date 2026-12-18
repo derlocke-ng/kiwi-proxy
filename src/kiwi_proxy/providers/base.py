@@ -454,6 +454,27 @@ class ContainerProvider:
         )
 
 
+# What a dead tunnel leaves in the namespace its holder keeps: a WireGuard
+# interface is the kernel's and outlives the program that made it, and so do the
+# routing rules and tables. The next tunnel fails on them ("file exists"). The
+# firewall is the one thing that stays: it is the kill switch, and until the new
+# tunnel is up nothing may leave. eth0 is the holder's own link to the bridge.
+CLEAR_NAMESPACE = """
+set -u
+for dev in $(ip -o link show | awk -F': ' '{print $2}' | cut -d@ -f1); do
+  case "$dev" in lo|eth0) ;; *) ip link delete "$dev" ;; esac
+done
+for fam in -4 -6; do
+  ip $fam rule show | awk -F: '$1 != 0 && $1 != 32766 && $1 != 32767 {print $1}' |
+    while read -r pref; do ip $fam rule delete pref "$pref"; done
+  for table in $(ip $fam route show table all | sed -n 's/.* table \\([0-9][0-9]*\\).*/\\1/p' | sort -u); do
+    ip $fam route flush table "$table"
+  done
+done
+exit 0
+"""
+
+
 class TunnelProvider(ContainerProvider):
     """A provider whose upstream is a tunnel that does not speak SOCKS5 itself — a
     VPN via gluetun, a Mysterium node. It runs two containers: the tunnel on the
@@ -518,15 +539,20 @@ class TunnelProvider(ContainerProvider):
         tunnel.restart = None
         _label(tunnel, self.name, lease, role="tunnel")
         address_of = tunnel.name
+        kept_holder = False  # an earlier start's holder, with a gateway in it
         if self.manifest.joins == "tunnel":
             # The namespace belongs to a holder, not to the tunnel: the tunnel and
             # the gateway join it, so a tunnel that dies is started again into the
             # same namespace and the gateway and its members stay. The tunnel's
             # firewall rules (its kill switch) stay in the namespace meanwhile.
             holder = self._holder_spec(ctx, tunnel, lease)
-            if not podman.is_running(holder.name):
+            kept_holder = podman.is_running(holder.name)
+            if not kept_holder:
                 podman.rm(tunnel.name)  # one that joined an earlier holder
                 podman.start(holder)
+            elif not podman.is_running(tunnel.name):
+                podman.rm(tunnel.name)
+                self._clear_namespace(holder)
             tunnel.network, tunnel.ip, tunnel.publish = f"container:{holder.name}", None, []
             address_of = holder.name
         if not podman.is_running(tunnel.name):
@@ -540,8 +566,13 @@ class TunnelProvider(ContainerProvider):
             ip = self._await_tunnel(ctx, tunnel.name, address_of=address_of)
         except ProviderError:
             # A tunnel that never came up is not left running (and restarting);
-            # the error carries what its log said.
-            self.down(ctx, lease=lease)
+            # the error carries what its log said. A holder that was there before
+            # stays, sealed by the firewall in it: the gateway and its members live
+            # in its namespace, and the next heal tries again.
+            if kept_holder:
+                podman.rm(tunnel.name)
+            else:
+                self.down(ctx, lease=lease)
             raise
         if self.manifest.joins == "tunnel":
             # The gateway joins the tunnel itself: no SOCKS5 adapter. The address
@@ -572,6 +603,24 @@ class TunnelProvider(ContainerProvider):
             lease=lease,
             country=country,
         )
+
+    def _clear_namespace(self, holder: ContainerSpec) -> None:
+        """Take what the last tunnel left out of the holder's namespace, all but
+        its firewall (CLEAR_NAMESPACE), in a container that runs once."""
+        spec = ContainerSpec(
+            name=f"{holder.name}-clear",
+            image=paths.GATEWAY_IMAGE,
+            network=f"container:{holder.name}",
+            entrypoint="sh",
+            args=["-c", CLEAR_NAMESPACE],
+            cap_add=["NET_ADMIN"],
+            userns=None,
+            labels=dict(holder.labels),
+        )
+        try:
+            podman.start(spec, detach=False)
+        finally:
+            podman.rm(spec.name)
 
     def _holder_spec(self, ctx: ProviderContext, tunnel: ContainerSpec, lease) -> ContainerSpec:
         """The namespace's owner: the gateway image doing nothing (`sleep

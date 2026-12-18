@@ -94,3 +94,11 @@ def test_the_resolver_never_asks_plain_dns_or_waits_for_it(monkeypatch):
     cfg = dns.toml_config(["google"], blocklist="/b", forwarder="127.0.0.1", forwarder_port=1080)
     assert "ignore_system_dns = true" in cfg and "netprobe_timeout = 0" in cfg
     assert "force_tcp = true" in cfg and "proxy = 'socks5://127.0.0.1:1080'" in cfg
+
+
+def test_without_blocklists_the_resolver_names_no_list(monkeypatch):
+    """dnscrypt-proxy exits on a blocked_names_file that is not there, so an exit
+    with ad-blocking off did not start."""
+    monkeypatch.setattr(dns, "load_stamps", lambda: {"google": "sdns://g"})
+    cfg = dns.toml_config(["google"], blocklist=None, forwarder="127.0.0.1", forwarder_port=1)
+    assert "blocked_names" not in cfg and "[static.'google']" in cfg

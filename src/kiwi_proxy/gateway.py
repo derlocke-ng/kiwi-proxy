@@ -212,7 +212,7 @@ def write_resolver_config(ex: Exit) -> Path | None:
         return None
     cfg = dns.toml_config(
         ex.dns.services,
-        blocklist=blocklist_in_gateway(ex),
+        blocklist=blocklist_in_gateway(ex) if ex.dns.blocklists else None,
         forwarder="127.0.0.1",
         forwarder_port=FORWARDER_PORT,
     )
