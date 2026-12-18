@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.31.0
 
 - **An exit with ad-blocking off starts.** Its resolver was told to read a
   blocklist that is not there, and exited.
