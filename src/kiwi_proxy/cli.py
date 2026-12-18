@@ -280,12 +280,20 @@ def cmd_list(a: argparse.Namespace) -> int:
     found = exits.list_exits()
     if a.json:
         return _json([_exit_dict(ex) for ex in found])
-    if not found:
+    if not found and not exits.problems():
         _p("no exits yet — add one: kiwi-proxy add NAME socks5://host:port")
         return 0
     for ex in found:
         _p(_exit_line(ex))
+    _unreadable_exits()
     return 0
+
+
+def _unreadable_exits() -> None:
+    """Exit records left out of the list because they do not read: said, by id
+    and field, so none disappears silently. They are kept as they are."""
+    for ident, why in exits.problems():
+        _p(f"{ident[:8]:20} can't be read ({why}); kept as it is in {paths.exits_dir() / ident}")
 
 
 def cmd_show(a: argparse.Namespace) -> int:
@@ -1043,6 +1051,12 @@ def cmd_doctor(a: argparse.Namespace) -> int:
     )
     stamps = dns.load_stamps()
     _p(f"dns stamps    {len(stamps) or 'none — run `kiwi-proxy dns sync`'}")
+    if bad := exits.problems():
+        ok = False
+        _p(
+            f"exit records  {len(bad)} can't be read: "
+            + "; ".join(f"{i[:8]} ({w})" for i, w in bad)
+        )
     blocklist = paths.blocklists_dir() / "blocked-names.txt"
     _p(f"blocklist     {blocklist if blocklist.exists() else 'none — run `kiwi-proxy dns update`'}")
     for image, name in setup.IMAGES:

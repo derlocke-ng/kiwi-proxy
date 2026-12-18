@@ -222,6 +222,31 @@ def list_exits() -> list[Exit]:
     return sorted(out, key=lambda e: e.name)
 
 
+def problems() -> list[tuple[str, str]]:
+    """The exit records that do not load, as (id, what does not read): by field
+    names, never by what the record holds. list_exits() leaves them out; this
+    says they are there."""
+    from pydantic import ValidationError
+
+    root = paths.exits_dir()
+    if not root.exists():
+        return []
+    out = []
+    for d in sorted(root.iterdir()):
+        if not (d / "exit.json").exists():
+            continue
+        try:
+            load(d.name)
+        except ValidationError as exc:
+            fields = ", ".join(dict.fromkeys(".".join(map(str, x["loc"])) for x in exc.errors()))
+            out.append((d.name, f"fields that do not read: {fields}"))
+        except ValueError:
+            out.append((d.name, "not readable JSON"))
+        except Exception as exc:  # noqa: BLE001 - said by its kind only
+            out.append((d.name, type(exc).__name__))
+    return out
+
+
 def find_by_name(name: str) -> Exit | None:
     return next((e for e in list_exits() if e.name == name), None)
 

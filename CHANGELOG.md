@@ -9,6 +9,8 @@
   sources, while it ran. It is never restarted for it; down and up take the
   new image.
 - Unit tests never run podman; see the fix plan's T0.
+- **An exit record that does not read is said**, by id and field (`list`,
+  `doctor`, the window's **Can't Be Read**), instead of left out silently.
 
 ## 0.29.0
 

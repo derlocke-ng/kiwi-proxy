@@ -188,7 +188,7 @@ only with `--force`.
 | Command | What it does |
 |---|---|
 | `add NAME [ENDPOINT]` | Saves an exit. Without an endpoint, `--module` has a provider module create one. |
-| `list`, `show EXIT` | Lists the exits, or shows everything about one. Both take `--json`. |
+| `list`, `show EXIT` | Lists the exits, or shows everything about one. Both take `--json`. `list` also names exit records that do not read, by id and field. |
 | `set EXIT` | Changes an exit. |
 | `rm EXIT` | Takes an exit down and deletes it. |
 | `up EXIT` | Starts the exit's gateway and keeps it up. |
@@ -206,7 +206,7 @@ only with `--force`.
 | `module …` | Manages provider modules (see [Provider modules](modules.md#commands)). |
 | `snapshot …` | Manages snapshots (see [Snapshots](snapshots.md#commands)). |
 | `setup` | Builds the gateway image, downloads the DNS data and prepares the modules. |
-| `doctor` | Checks Podman, the password store, the DNS data, the images, the modules and snapshots. |
+| `doctor` | Checks Podman, the password store, the DNS data, the images, the modules and snapshots, and names exit records that do not read. |
 | `storage check`, `storage repair`, `storage leftovers` | Checks Podman's storage, repairs it, and lists or removes containers that a crash left behind. |
 | `storage images` | Lists Kiwi's own images that nothing uses any more; `--remove` removes them. |
 

@@ -133,6 +133,10 @@ class Window(Adw.ApplicationWindow):
             title="In your snapshot folder, not on this device", visible=False
         )
         self.page.add(self.away_group)
+        # Exit records that do not read: named by id and field, kept as they are.
+        self.broken_group = Adw.PreferencesGroup(title="Can't Be Read", visible=False)
+        self.page.add(self.broken_group)
+        self._broken_rows: list[Gtk.Widget] = []
 
         self.empty = Adw.StatusPage(
             icon_name="network-vpn-symbolic",
@@ -218,10 +222,20 @@ class Window(Adw.ApplicationWindow):
 
     def refresh(self, rebuild: bool = True) -> None:
         found = exits.list_exits()
-        self.stack.set_visible_child_name("list" if found or self._away else "empty")
+        broken = exits.problems() if rebuild else []
+        self.stack.set_visible_child_name("list" if found or self._away or broken else "empty")
         self.group.set_visible(bool(found))
         if rebuild:
             self._poll_snapshots()
+            for row in self._broken_rows:
+                self.broken_group.remove(row)
+            self._broken_rows = []
+            for ident, why in broken:
+                row = Adw.ActionRow(title=ident[:8], subtitle=why, use_markup=False)
+                row.set_subtitle_lines(0)
+                self.broken_group.add(row)
+                self._broken_rows.append(row)
+            self.broken_group.set_visible(bool(broken))
             for row in self._rows.values():
                 self.group.remove(row)
             self._rows.clear()

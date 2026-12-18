@@ -72,3 +72,20 @@ def test_expose_address_and_loopback():
     assert Expose(port=1081).loopback
     assert Expose(bind="::1", port=1).address == "[::1]:1"
     assert not Expose(bind="10.8.0.25", port=1081).loopback
+
+
+def test_an_exit_record_that_does_not_read_is_said_not_hidden(capsys, empty_podman):
+    """list_exits leaves it out; problems, list and doctor name it by id and
+    field, never by what it holds."""
+    from kiwi_proxy import cli, paths
+
+    exits.create("good", Endpoint(host="10.64.0.1", port=1080))
+    bad = paths.exits_dir() / "badbadba-0000-4000-8000-000000000000"
+    bad.mkdir(parents=True)
+    (bad / "exit.json").write_text('{"id": "x", "name": "synthetic-marker-3", "created": "never"}')
+    assert [e.name for e in exits.list_exits()] == ["good"]
+    found = exits.problems()
+    assert found[0][0] == bad.name and "created" in found[0][1]
+    assert cli.main(["list"]) == 0
+    out = capsys.readouterr().out
+    assert "badbadba" in out and "can't be read" in out and "synthetic-marker-3" not in out
