@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import shutil
 from pathlib import Path
 
 import pytest
@@ -421,3 +422,27 @@ def test_podman_failing_midway_leaves_the_wallets_where_they_were(purse, monkeyp
         with pytest.raises(podman.PodmanError, match="injected"):
             items.restore_module("purse", first.id)
         assert (purse / "second").read_bytes() == b"key of second", f"lost at call {failing}"
+
+
+@pytest.mark.parametrize("had_settings", [False, True])
+def test_a_module_restore_that_fails_leaves_nothing_of_itself(purse, monkeypatch, had_settings):
+    state = paths.module_state_dir("purse")
+    (state / "keystore").mkdir(parents=True)
+    (state / "keystore" / "new").write_text("from the snapshot")
+    podman.secret_set("kf-mod-purse-pass", "x")
+    meta = items.take_module("purse")
+    shutil.rmtree(state)
+    if had_settings:
+        (state / "keystore").mkdir(parents=True)
+        (state / "keystore" / "old").write_text("what was here")
+
+    def full(name, value):
+        raise podman.PodmanError("no space left on device (injected)")
+
+    monkeypatch.setattr(podman, "secret_set", full)
+    with pytest.raises(podman.PodmanError, match="injected"):
+        items.restore_module("purse", meta.id)
+    if had_settings:
+        assert [p.name for p in (state / "keystore").iterdir()] == ["old"]
+    else:
+        assert not state.exists()

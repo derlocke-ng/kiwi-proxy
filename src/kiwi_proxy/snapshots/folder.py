@@ -64,6 +64,14 @@ def heads(metas: list[Meta]) -> list[Meta]:
     return [m for m in lines if m.id not in parents]
 
 
+_ITEM = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}")
+
+
+def valid_item(item: str) -> bool:
+    """One name, without a path: what an item's id has to be."""
+    return isinstance(item, str) and _ITEM.fullmatch(item) is not None
+
+
 def _replace_from_part(part: Path, final: Path) -> None:
     os.replace(part, final)
 
@@ -317,7 +325,7 @@ class Folder:
                     continue  # a .part, a sync client's conflict copy, anything else
                 sid = name[: -len(_META)]
                 cached = self._cache_get(sid)
-                if cached is not None:
+                if cached is not None and valid_item(cached.item):
                     found.append(cached)
                 else:
                     pending.append((directory, entry))
@@ -331,6 +339,9 @@ class Folder:
                 return None
             if self.key(meta.kind, meta.item) != directory.name or meta.id != entry.name[:16]:
                 self.unreadable.append(entry)  # a file moved to where it does not belong
+                return None
+            if not valid_item(meta.item):
+                self.unreadable.append(entry)  # no app of ours wrote that
                 return None
             self._cache_put(meta)
             return meta
@@ -376,12 +387,16 @@ class Folder:
     def prune(self, kind: str, item: str, keep: int, protect: tuple[str, ...] = ()) -> list[Meta]:
         """Delete all but `keep` snapshots of an item. These always stay, also when
         they are more than `keep`: the newest of every line (whatever two devices'
-        clocks say), the newest copy kept aside before a restore (the way back, and
-        the only copy of what was here), and the ids in `protect`. Then the newest
-        others."""
+        clocks say), each device's newest copy kept aside before a restore (the way
+        back, and the only copy of what was there), and the ids in `protect`. Then the
+        newest others."""
         metas = self.metas(kind, item)
         keepers = {m.id for m in heads(metas)} | set(protect)
-        keepers |= {m.id for m in [m for m in metas if m.aside][:1]}
+        asides: dict[str, str] = {}
+        for meta in metas:
+            if meta.aside:
+                asides.setdefault(meta.device_id, meta.id)
+        keepers |= set(asides.values())
         for meta in metas:
             if len(keepers) >= max(keep, 1):
                 break

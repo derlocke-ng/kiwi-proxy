@@ -320,6 +320,122 @@ def test_a_failed_restore_changes_nothing_and_keeps_every_snapshot(tmp_path, mon
     assert snapshots.relation("exit", "e", here=True).state == "changed_here"
 
 
+def _other_device(parent, device_name, data, *, aside=False):
+    """A snapshot another device wrote from `parent`."""
+    return snapshots.folder().write(
+        kind="exit", item="e", name="work", device=device_name, device_id=device_name,
+        parent=parent.id, ancestors=[parent.id, *parent.ancestors], app="t", version="1",
+        fill=text_fill(data), aside=aside,
+    )  # fmt: skip
+
+
+def test_a_change_while_the_folder_is_away_is_remembered(tmp_path, monkeypatch):
+    device(tmp_path, monkeypatch, "lime")
+    snapshots.setup(tmp_path / "shared", PASS, device_name="lime")
+    a = snapshots.take("exit", "e", "work", text_fill("A"))
+    (tmp_path / "shared").rename(tmp_path / "away")
+    Folder.forget_unlocked()
+    snapshots.mark_changed("exit", "e")
+    snapshots.mark_changed("exit", "never-snapshotted")  # nothing to note it in: fine
+    (tmp_path / "away").rename(tmp_path / "shared")
+    assert snapshots.relation("exit", "e", here=True).state == "changed_here"
+    kept = []
+    snapshots.restore(
+        "exit", "e", a.id, lambda s, m: None, here=True,
+        keep_current=lambda: kept.append(snapshots.take("exit", "e", "work", text_fill("x"), aside=True)),
+    )  # fmt: skip
+    assert kept
+
+
+def test_two_newer_copies_are_a_choice_not_the_newest(tmp_path, monkeypatch):
+    device(tmp_path, monkeypatch, "lime")
+    snapshots.setup(tmp_path / "shared", PASS, device_name="lime")
+    a = snapshots.take("exit", "e", "work", text_fill("A"))
+    b = _other_device(a, "titan", "B")
+    rel = snapshots.relation("exit", "e", here=True)
+    assert rel.state == "folder_newer" and not rel.several and rel.pick().id == b.id
+    c = _other_device(a, "desk", "C")
+    rel = snapshots.relation("exit", "e", here=True)
+    assert rel.state == "diverged" and rel.several and {m.id for m in rel.choices} == {b.id, c.id}
+    assert "titan" in rel.describe() and "desk" in rel.describe()
+    with pytest.raises(snapshots.SnapshotError, match="copies that differ.*titan"):
+        rel.pick()
+    # one chosen: the other is the only question left, and keeping mine settles it
+    snapshots.restore("exit", "e", b.id, lambda s, m: None, here=True)
+    rel = snapshots.relation("exit", "e", here=True)
+    assert rel.state == "diverged" and not rel.several and rel.head.id == c.id
+    snapshots.take("exit", "e", "work", text_fill("mine"), supersede=rel.heads)
+    assert snapshots.relation("exit", "e", here=True).state == "same"
+
+
+def test_both_changed_names_the_other_device(tmp_path, monkeypatch):
+    device(tmp_path, monkeypatch, "lime")
+    snapshots.setup(tmp_path / "shared", PASS, device_name="lime")
+    a = snapshots.take("exit", "e", "work", text_fill("A"))
+    b = _other_device(a, "titan", "B")
+    snapshots.take("exit", "e", "work", text_fill("newer, here"))
+    rel = snapshots.relation("exit", "e", here=True)
+    assert rel.state == "diverged" and not rel.several and rel.head.id == b.id
+
+
+def test_another_devices_clock_does_not_push_out_the_undo_copy(tmp_path, monkeypatch):
+    import datetime as dt
+
+    device(tmp_path, monkeypatch, "lime")
+    snapshots.setup(tmp_path / "shared", PASS, device_name="lime")
+    _keep(1)
+    a = snapshots.take("exit", "e", "work", text_fill("A"))
+    real = FOLDER_MODULE._now
+    monkeypatch.setattr(FOLDER_MODULE, "_now", lambda: dt.datetime(2030, 1, 1, tzinfo=dt.UTC))
+    theirs = _other_device(a, "titan", "theirs", aside=True)
+    monkeypatch.setattr(FOLDER_MODULE, "_now", real)
+    _seen, kept = _restore_over_local(a.id)
+    left = {m.id for m in snapshots.history("exit", "e")}
+    assert {a.id, kept[0].id, theirs.id} <= left
+    snapshots.take("exit", "e", "work", text_fill("B"))
+    assert kept[0].id in {m.id for m in snapshots.history("exit", "e")}
+
+
+@pytest.mark.parametrize("item", ["..", ".", "../x", "/etc", "a/b", "", ".hidden", "a\nb"])
+def test_an_item_is_a_name_never_a_path(tmp_path, monkeypatch, item):
+    device(tmp_path, monkeypatch, "lime")
+    snapshots.setup(tmp_path / "shared", PASS, device_name="lime")
+    f = snapshots.folder()
+    m = f.write(
+        kind="module", item=item, name="x", device="titan", device_id="t", parent=None,
+        ancestors=[], app="t", version="1", fill=text_fill("evil"),
+    )  # fmt: skip
+    assert f.metas() == [] and f.metas("module", item) == [], "not even listed"
+    for call in (
+        lambda: snapshots.take("module", item, "x", text_fill("x")),
+        lambda: snapshots.restore("module", item, m.id, lambda s, _m: None, here=False),
+    ):
+        with pytest.raises(snapshots.SnapshotError, match="not the name"):
+            call()
+
+
+def test_both_names_of_a_file_are_in_the_archive(tmp_path, monkeypatch):
+    device(tmp_path, monkeypatch, "lime")
+    snapshots.setup(tmp_path / "shared", PASS, device_name="lime")
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "a-left-out").write_text("same")
+    os.link(src / "a-left-out", src / "one")
+    os.link(src / "one", src / "two")
+
+    def keep(info):
+        ok = (info.isfile() or info.isdir()) and "left-out" not in info.name
+        return info if ok else None
+
+    meta = snapshots.take("box", "b", "b", lambda tar: tar.add(src, arcname="home", filter=keep))
+    out = {}
+    snapshots.restore(
+        "box", "b", meta.id,
+        lambda s, m: out.update({p.name: p.read_text() for p in (s / "home").iterdir()}), here=False,
+    )  # fmt: skip
+    assert out == {"one": "same", "two": "same"}
+
+
 # ---------------------------------------------------------- the passphrase
 def test_lock_forgets_and_auto_says_so(tmp_path, monkeypatch):
     device(tmp_path, monkeypatch, "lime")

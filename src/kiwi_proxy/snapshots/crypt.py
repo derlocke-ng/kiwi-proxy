@@ -159,6 +159,16 @@ def decrypt_bytes(path: Path, passphrase: str) -> bytes:
 
 
 # ------------------------------------------------------------------ archives
+class _NoHardLinks(dict):
+    """tarfile's table of the files it has stored, which it looks in to store a second
+    name of one as a link to the first. The apps' filters take files, folders and
+    symbolic links, so such a name was left out; and the first may be one they leave
+    out. Every name is stored as a file of its own."""
+
+    def __contains__(self, _key) -> bool:
+        return False
+
+
 def encrypt_tar(out: Path, passphrase: str, fill: Callable[[tarfile.TarFile], None]) -> None:
     """Stream a tar archive that `fill` writes, through zstd, into gpg, into `out`.
 
@@ -196,6 +206,7 @@ def encrypt_tar(out: Path, passphrase: str, fill: Callable[[tarfile.TarFile], No
         broken = False
         try:
             with tarfile.open(fileobj=zstd.stdin, mode="w|", format=tarfile.PAX_FORMAT) as tar:
+                tar.inodes = _NoHardLinks()
                 fill(tar)
         except BrokenPipeError:
             broken = True

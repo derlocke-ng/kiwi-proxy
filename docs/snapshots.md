@@ -84,10 +84,13 @@ is the question below. ✕ hides the notice until another newer snapshot comes.
 Bringing an exit up when the folder holds a newer copy asks first ("Ask before
 using an older copy", on by default): restore and bring up, or bring up as it is.
 When both changed, you choose: use the snapshot, or keep this device's copy (it
-then becomes the newest, for every device).
+then becomes the newest, for every device). When several other devices each have a
+newer copy of their own, none is the newest: pick one in the item's snapshots
+(`snapshot history NAME`, then `snapshot restore NAME --id ID`), or keep this
+device's.
 
-**A restore can be undone.** What this device has is snapshotted first ("kept before a restore" in the history), and that one can
-be restored like any other.
+**A restore can be undone.** What this device has is snapshotted first ("kept
+before a restore" in the history), and that one can be restored like any other.
 
 A restore is refused while the exit is up (take it down first), and when another
 exit on this device already has the same name. A restore happens completely or

@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased
+
+- **Several newer copies are a question, not the newest one.** When two other devices
+  each have a copy of their own, nothing is restored without saying which, and no
+  bulk import takes one.
+- **A change made while the snapshot folder is away is remembered** (not mounted, not
+  synced). It was forgotten, and a restore then kept no copy of it.
+- The copy kept before a restore stays for each device, also when another device's
+  clock runs ahead.
+- A module's first restore that fails leaves nothing behind.
+- Files with two names (hard links) are in a snapshot under both.
+- An item in the snapshot folder whose name is a path is not read.
+- When this device and one other changed, the question names the other device.
+- **An interrupted update leaves the program working.** New files are put beside the
+  installed ones, tried, and swapped in one step. Before, a full disk or a
+  shutdown during an update left a command that did not start.
+
 ## 0.31.1
 
 - **Restoring a module's settings can no longer lose a wallet.** A wallet made

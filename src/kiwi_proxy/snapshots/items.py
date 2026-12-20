@@ -214,8 +214,10 @@ def restore_module(name: str, sid: str) -> None:
         old = target.with_name(f".{target.name}.old-{os.urandom(4).hex()}")
         if target.exists():
             os.rename(target, old)
+        installed = False
         try:
             os.rename(incoming, target)
+            installed = True
             for key, value in values.items():
                 podman.secret_set(prefix + key, value)
                 written.append(key)
@@ -227,7 +229,7 @@ def restore_module(name: str, sid: str) -> None:
                         podman.secret_set(prefix + key, previous[key])
                     else:
                         podman.secret_rm(prefix + key)
-            if target.exists() and old.exists():
+            if installed:  # also on a first restore, with nothing to put back
                 shutil.rmtree(target, ignore_errors=True)
             if old.exists():
                 os.rename(old, target)

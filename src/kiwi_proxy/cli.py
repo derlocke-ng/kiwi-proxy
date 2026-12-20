@@ -1440,7 +1440,7 @@ def cmd_snapshot(a: argparse.Namespace) -> int:
             rel = snapshots.relation(kind, item, here=here)
             if rel.head is None:
                 return _fail(f"no snapshot of {name} in the folder")
-            sid = rel.head.id
+            sid = rel.pick().id
             if here and rel.state == "same":
                 _p(f"{name} is the newest snapshot already")
                 return 0

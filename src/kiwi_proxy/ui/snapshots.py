@@ -541,7 +541,17 @@ def ask_newer(
     head = rel.head
     assert head is not None
     when = snapshots.when_text(head.created)
-    if rel.state == "diverged":
+    if rel.several:
+        dialog = Adw.AlertDialog(
+            heading=f"{name} has {len(rel.choices)} copies that differ",
+            body=f"From {rel.devices()}. None follows from the other, so none is taken by "
+            "itself. Open its snapshots and restore the one you want, or keep this "
+            "device's copy (it becomes the newest snapshot; the others stay in the list).",
+        )
+        dialog.add_response("cancel", "Cancel")
+        dialog.add_response("asis", f"{verb.capitalize()} as it is")
+        dialog.add_response("mine", "Keep this device's")
+    elif rel.state == "diverged":
         dialog = Adw.AlertDialog(
             heading=f"{name} changed on two devices",
             body=f"This device's copy and the snapshot from {head.device}, {when}, both "

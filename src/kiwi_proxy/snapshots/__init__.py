@@ -36,7 +36,7 @@ from pydantic import BaseModel, Field
 from .. import __version__, paths
 from . import crypt, keyring
 from .errors import BadPassphrase, Locked, NotReady, NotSetUp, SnapshotError
-from .folder import ANCESTORS, Folder, Meta
+from .folder import ANCESTORS, Folder, Meta, valid_item
 from .folder import heads as _line_heads
 
 __all__ = [
@@ -222,6 +222,14 @@ class ItemState:
     changed: bool = False
 
 
+def check_item(item: str) -> str:
+    """The item's id, when it is one: a uuid or a module's name. It names files and
+    folders on this device and can come from a snapshot somebody else wrote."""
+    if not valid_item(item):
+        raise SnapshotError(f"{item!r} is not the name of anything a snapshot can hold")
+    return item
+
+
 def _state_file(folder_id: str, kind: str, item: str) -> Path:
     return paths.data_dir() / "snapshot-state" / folder_id / kind / f"{item}.json"
 
@@ -273,15 +281,27 @@ def base_of(kind: str, item: str, folder_id: str) -> str | None:
 
 def mark_changed(kind: str, item: str) -> None:
     """This device's copy changed (a profile ran, a box was used). No-op when
-    snapshots are not set up."""
+    snapshots are not set up.
+
+    The folder need not be there (not mounted, not synced yet): which folder it will
+    be is not known then, so the change is noted for every folder this device's copy
+    was ever compared with. Forgetting it would call the copy unchanged later, and a
+    restore would keep nothing of it."""
     s = load_settings()
-    opened = Folder.at(Path(s.folder)) if s else None
-    if opened is None:
+    if s is None:
         return
-    st = _load_state(opened.id, kind, item)
-    if not st.changed:
-        st.changed = True
-        _save_state(opened.id, kind, item, st)
+    check_item(item)
+    opened = Folder.at(Path(s.folder))
+    if opened is not None:
+        folders = [opened.id]
+    else:
+        root = paths.data_dir() / "snapshot-state"
+        folders = [p.parent.parent.name for p in root.glob(f"*/{kind}/{item}.json")]
+    for folder_id in folders:
+        st = _load_state(folder_id, kind, item)
+        if not st.changed:
+            st.changed = True
+            _save_state(folder_id, kind, item, st)
 
 
 def forget_local(kind: str, item: str) -> None:
@@ -321,6 +341,7 @@ def take(
     snapshots from other devices this copy wins over (the user chose it)."""
     if kind not in KINDS:
         raise SnapshotError(f"unknown kind {kind!r}")
+    check_item(item)
     s = _settings()
     opened = folder()
     with _item_lock(kind, item):
@@ -407,19 +428,48 @@ class Relation:
       same          this device's copy is the newest snapshot
       changed_here  this device's copy is newer (changed since its snapshot)
       folder_newer  the folder holds a newer snapshot than this device's copy
-      diverged      both changed since they parted; someone has to choose
+      diverged      both changed since they parted, or several devices have a newer
+                    copy of their own (`heads`); someone has to choose
     """
 
     state: str
     head: Meta | None = None
     heads: list[Meta] = field(default_factory=list)
+    # The newest copies this device does not have: what a restore could take.
+    choices: list[Meta] = field(default_factory=list)
 
     @property
     def newer_elsewhere(self) -> bool:
         return self.state in ("folder_newer", "diverged")
 
+    @property
+    def several(self) -> bool:
+        """More than one copy from elsewhere that the others do not know: there is no
+        newest one to take, so nothing is restored without saying which."""
+        return len(self.choices) > 1
+
+    def devices(self) -> str:
+        """Who has the copies to choose from: "titan, today 14:05; desk, …"."""
+        return "; ".join(f"{m.device}, {when_text(m.created)}" for m in self.choices)
+
+    def pick(self) -> Meta:
+        """The snapshot to restore when none was named. Refused when it would be a
+        choice between devices."""
+        if self.head is None:
+            raise SnapshotError("no snapshot in the folder")
+        if self.several:
+            raise SnapshotError(
+                f"there are {len(self.choices)} copies that differ ({self.devices()}): "
+                "look at the history and name the one to restore"
+            )
+        return self.head
+
     def describe(self) -> str:
         h = self.head
+        if self.several and self.state == "diverged":
+            return f"{len(self.choices)} copies that differ: " + ", ".join(
+                dict.fromkeys(m.device for m in self.choices)
+            )
         when = f"{h.device}, {when_text(h.created)}" if h else ""
         return {
             "none": "no snapshot",
@@ -450,12 +500,14 @@ def relation(
     if not metas:
         return Relation("only_here" if here else "none")
     if not here:
-        return Relation("not_here", head, heads)
+        return Relation("not_here", head, heads, heads)
     st = _load_state(folder_id, kind, item)
     if st.base is None:
-        return Relation("diverged", head, heads)  # a copy of unknown origin
-    if len(heads) > 1 and any(st.base != h.id and st.base not in h.ancestors for h in heads):
-        return Relation("diverged", heads[0], heads)
+        return Relation("diverged", head, heads, heads)  # a copy of unknown origin
+    if len(heads) > 1:
+        # Also when all of them came from the copy here: that does not say which.
+        others = [h for h in heads if h.id != st.base]
+        return Relation("diverged", others[0], heads, others)
     assert head is not None
     if head.id == st.base:
         return Relation("changed_here" if st.changed else "same", head, heads)
@@ -488,6 +540,7 @@ def restore(
 
     The snapshot is unpacked before anything else, and old ones are pruned only once
     the restore is done: never the one restored, nor the copy just kept."""
+    check_item(item)
     s = _settings()
     opened = folder()
     metas = opened.metas(kind, item)
@@ -503,18 +556,21 @@ def restore(
     root.mkdir(parents=True, exist_ok=True)
     with _item_lock(kind, item):
         staging = Path(tempfile.mkdtemp(prefix=".restore-", dir=root))
+        protect = [meta.id]
         try:
             opened.extract(meta, staging)
             if here and keep_current is not None:
                 st = _load_state(opened.id, kind, item)
                 if keep_always or st.changed or st.base is None or st.base != meta.id:
-                    keep_current()
+                    kept = keep_current()
+                    if isinstance(kept, Meta):
+                        protect.append(kept.id)
             apply(staging, meta)
         finally:
             shutil.rmtree(staging, ignore_errors=True)
         _save_state(opened.id, kind, item, ItemState(meta.id, list(meta.ancestors), False))
         with contextlib.suppress(SnapshotError, OSError):
-            opened.prune(kind, item, s.keep, protect=(meta.id,))
+            opened.prune(kind, item, s.keep, protect=tuple(protect))
     return meta
 
 
