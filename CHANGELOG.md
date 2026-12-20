@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.32.1
 
 - `kiwi-proxy snapshot list` no longer fails with two or more items of a kind.
 
