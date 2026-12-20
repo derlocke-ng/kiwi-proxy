@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.32.0
 
 - **Several newer copies are a question, not the newest one.** When two other devices
   each have a copy of their own, nothing is restored without saying which, and no
