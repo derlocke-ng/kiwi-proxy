@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.33.0
 
 - **Only Tor Browser learns what Tor Browser does.** Every browser and box on a Tor
   exit reached the filtered control port, and with it the sites that were open and
