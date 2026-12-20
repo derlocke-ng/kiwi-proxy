@@ -509,3 +509,31 @@ def test_pruning_never_drops_the_newest_of_a_line(tmp_path, monkeypatch):
     newest = snapshots.take("exit", "e", "work", text_fill("3"))
     left = [m.id for m in snapshots.history("exit", "e")]
     assert newest.id in left and len(left) == 2
+
+
+def test_two_readers_of_the_folder_do_not_trip_over_each_others_cache(tmp_path, monkeypatch):
+    """Kiwi Fox's window reads it on two threads; one listing failed (seen in CI)."""
+    import threading
+    from types import SimpleNamespace
+
+    folder = importlib.import_module("kiwi_proxy.snapshots.folder")  # the package has folder() too
+
+    monkeypatch.setattr(folder.Folder, "_cache_dir", lambda self: tmp_path / "cache")
+    f = folder.Folder.__new__(folder.Folder)
+    meta = SimpleNamespace(id="e1f075fe961c5562", to_json=lambda: b"{}" * 2000)
+    errors = []
+
+    def put():
+        try:
+            for _ in range(200):
+                f._cache_put(meta)
+        except OSError as exc:
+            errors.append(exc)
+
+    threads = [threading.Thread(target=put) for _ in range(6)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert errors == []
+    assert [p.name for p in (tmp_path / "cache").iterdir()] == [f"{meta.id}.json"]

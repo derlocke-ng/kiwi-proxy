@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Two windows or apps that read the snapshot folder at the same moment no longer make
+  one of them miss what is new there.
+
 ## 0.33.0
 
 - **Only Tor Browser learns what Tor Browser does.** Every browser and box on a Tor

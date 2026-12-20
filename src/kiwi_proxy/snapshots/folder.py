@@ -22,6 +22,7 @@ nothing to merge and nothing to make conflict copies of.
 
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import hashlib
 import hmac
@@ -30,6 +31,7 @@ import os
 import re
 import shutil
 import tarfile
+import tempfile
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
@@ -294,11 +296,16 @@ class Folder:
             return None
 
     def _cache_put(self, meta: Meta) -> None:
+        """Best effort, and safe when two threads or apps read the folder at once: each
+        writes a file of its own. With one name, the second found its file gone, and
+        its whole listing failed."""
         directory = self._cache_dir()
-        directory.mkdir(parents=True, exist_ok=True, mode=0o700)
-        tmp = directory / f"{meta.id}.json.tmp"
-        tmp.write_bytes(meta.to_json())
-        tmp.replace(directory / f"{meta.id}.json")
+        with contextlib.suppress(OSError):
+            directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+            fd, tmp = tempfile.mkstemp(prefix=f"{meta.id}.", suffix=".tmp", dir=directory)
+            with os.fdopen(fd, "wb") as f:
+                f.write(meta.to_json())
+            os.replace(tmp, directory / f"{meta.id}.json")
 
     def _cache_drop(self, sid: str) -> None:
         (self._cache_dir() / f"{sid}.json").unlink(missing_ok=True)
