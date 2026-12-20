@@ -9,6 +9,7 @@ looked exactly like broken DNS.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import importlib.util
 import socket
 import struct
@@ -651,20 +652,24 @@ def test_remote_mode_still_passes_the_name_through(monkeypatch):
         ("SETCONF DisableNetwork=0\r\n", "reply", "250 OK"),
         ("SIGNAL NEWNYM\r\n", "pass", "SIGNAL NEWNYM"),
         ("SIGNAL HALT\r\n", "reply", "510"),
-        ("GETINFO version circuit-status\r\n", "pass", "GETINFO"),
+        ("GETINFO version\r\n", "pass", "GETINFO"),
+        ("GETINFO version circuit-status\r\n", "reply", "552"),
+        ("GETINFO stream-status\r\n", "reply", "552"),
         ("GETINFO ns/id/ABCD ip-to-country/1.2.3.4\r\n", "pass", "GETINFO"),
         ("GETINFO config-text\r\n", "reply", "552"),
         ("GETINFO net/listeners/socks\r\n", "reply", '250-net/listeners/socks="127.0.0.1:1080"'),
         ("GETCONF UseBridges\r\n", "pass", "GETCONF"),
         ("GETCONF HashedControlPassword\r\n", "reply", "552"),
         ("SETCONF ExitNodes={us}\r\n", "reply", "510"),
-        ("SETEVENTS STREAM CIRC ADDRMAP\r\n", "pass", "SETEVENTS STREAM CIRC\r\n"),
-        ("ONION_CLIENT_AUTH_ADD abc.onion x25519:KEY\r\n", "pass", "ONION_CLIENT_AUTH_ADD"),
+        ("SETEVENTS STREAM CIRC ADDRMAP\r\n", "pass", "SETEVENTS\r\n"),
+        ("SETEVENTS NOTICE STREAM\r\n", "pass", "SETEVENTS NOTICE\r\n"),
+        ("ONION_CLIENT_AUTH_ADD abc.onion x25519:KEY\r\n", "reply", "510"),
+        ("ONION_CLIENT_AUTH_VIEW\r\n", "reply", "510"),
         ("ADD_ONION NEW:BEST Port=80\r\n", "reply", "510"),
         ("MAPADDRESS 1.2.3.4=evil.example\r\n", "reply", "510"),
     ],
 )
-def test_the_control_filter_lets_through_only_what_tor_browser_needs(line, action, starts):
+def test_the_control_filter_tells_nobody_in_particular_only_harmless_things(line, action, starts):
     got_action, out = fwd.control_decide(line, 1080)
     assert got_action == action and out.startswith(starts), out
 
@@ -678,7 +683,11 @@ def test_the_control_filter_lets_through_only_what_tor_browser_needs(line, actio
         ("SETCONF ExitNodes={us}\r\n", "control: refused SETCONF"),
         ("ADD_ONION ED25519-V3:SECRETKEY Port=80\r\n", "control: refused ADD_ONION"),
         ("GETINFO version\r\n", None),
-        ("ONION_CLIENT_AUTH_ADD abc.onion x25519:KEY\r\n", None),
+        (
+            "ONION_CLIENT_AUTH_ADD abc.onion x25519:KEY\r\n",
+            "control: refused ONION_CLIENT_AUTH_ADD",
+        ),
+        ("GETINFO a\x1b]52;c;eA==\x07b\r\n", "control: refused GETINFO a?]52;c;eA==?b"),
         ('AUTHENTICATE "x"\r\n', None),
     ],
 )
@@ -860,3 +869,165 @@ def test_a_transfer_longer_than_the_budget_is_not_cut(monkeypatch):
         return body
 
     assert len(asyncio.run(run())) == 5000
+
+
+# ------------------------------------------- who may ask Tor for what (members)
+TOR_PASSWORD = "the exit's"
+
+
+def _signed(member: str, key: str = TOR_PASSWORD) -> str:
+    import hashlib
+    import hmac
+
+    return (
+        f"{member}."
+        + hmac.new(key.encode(), f"member:{member}".encode(), hashlib.sha256).hexdigest()
+    )
+
+
+@pytest.fixture
+def onion_keys(monkeypatch):
+    keys: dict[str, str] = {}
+    monkeypatch.setattr(fwd, "ONION_KEYS", keys)
+    return keys
+
+
+def test_a_member_is_who_its_password_says():
+    good = _signed("a298c88d-1")
+    assert fwd.control_member(f'"{good}"', TOR_PASSWORD) == "a298c88d-1"
+    assert fwd.control_member(good.encode().hex(), TOR_PASSWORD) == "a298c88d-1"
+    for bad in ("", '""', '"kiwi"', "kiwi", f'"{_signed("a", "other")}"', '"b.' + good[11:] + '"'):
+        assert fwd.control_member(bad, TOR_PASSWORD) == "", bad
+    assert fwd.control_member(f'"{_signed("")}"', TOR_PASSWORD) == ""
+
+
+def test_the_password_kiwi_proxy_gives_a_profile_signs_it_in(monkeypatch):
+    from types import SimpleNamespace
+
+    from kiwi_proxy import selection
+
+    monkeypatch.setattr(selection, "wants_control", lambda ex: True)
+    monkeypatch.setattr(
+        selection, "for_exit", lambda ex: SimpleNamespace(control_password=TOR_PASSWORD)
+    )
+    got = selection.member_password(object(), "a298c88d")
+    assert fwd.control_member(f'"{got}"', TOR_PASSWORD) == "a298c88d"
+    monkeypatch.setattr(selection, "wants_control", lambda ex: False)
+    assert selection.member_password(object(), "a298c88d") == ""
+
+
+def test_a_signed_in_tor_browser_gets_all_it_needs(onion_keys):
+    for line in (
+        "GETINFO version circuit-status\r\n",
+        "SETEVENTS STREAM CIRC\r\n",
+        "ONION_CLIENT_AUTH_ADD abc.onion x25519:KEY\r\n",
+        "ONION_CLIENT_AUTH_VIEW\r\n",
+    ):
+        assert fwd.control_decide(line, 1080, "me") == ("pass", line)
+
+
+async def _control_session(said: bytes, answers: dict[str, bytes]) -> tuple[bytes, list[str]]:
+    """One session against a Tor that answers as told; (what the client got, what Tor got)."""
+    got: list[str] = []
+
+    async def tor(r, w):
+        while line := await r.readline():
+            got.append(text := line.decode().strip())
+            w.write(next((a for k, a in answers.items() if text.startswith(k)), b"250 OK\r\n"))
+            await w.drain()
+        w.close()
+
+    server = await asyncio.start_server(tor, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    filt = await asyncio.start_server(
+        lambda r, w: fwd.control_session(r, w, ("127.0.0.1", port, TOR_PASSWORD), 1080),
+        "127.0.0.1",
+        0,
+    )
+    r, w = await asyncio.open_connection(*filt.sockets[0].getsockname()[:2])
+    out = b""
+    for line in said.splitlines(keepends=True):
+        w.write(line)
+        await w.drain()
+        with contextlib.suppress(TimeoutError):
+            while True:
+                out += await asyncio.wait_for(r.read(4096), 0.15)
+    w.close()
+    server.close()
+    filt.close()
+    return out, got
+
+
+VIEW = (
+    b"250-ONION_CLIENT_AUTH_VIEW\r\n250-CLIENT mine x25519:MINE\r\n"
+    b"250-CLIENT theirs x25519:THEIRS Flags=Permanent\r\n250 OK\r\n"
+)
+
+
+def test_onion_keys_are_shown_and_removed_only_by_who_added_them(onion_keys):
+    def session(member, *lines):
+        said = "".join(x + "\r\n" for x in (f'AUTHENTICATE "{_signed(member)}"', *lines))
+        return asyncio.run(_control_session(said.encode(), {"ONION_CLIENT_AUTH_VIEW": VIEW}))
+
+    session("one", "ONION_CLIENT_AUTH_ADD MINE.onion x25519:MINE")
+    session("two", "ONION_CLIENT_AUTH_ADD theirs x25519:THEIRS")
+    assert onion_keys == {"mine": "one", "theirs": "two"}
+    out, _ = session("one", "ONION_CLIENT_AUTH_VIEW", "GETINFO version")
+    assert b"x25519:MINE" in out and b"THEIRS" not in out
+    out, tor = session("one", "ONION_CLIENT_AUTH_REMOVE theirs", "ONION_CLIENT_AUTH_ADD theirs x:K")
+    assert b"251 " in out and b"551 " in out and len(tor) == 1, "only the filter's own sign-in"
+    session("one", "ONION_CLIENT_AUTH_REMOVE mine")
+    assert onion_keys == {"theirs": "two"}
+
+
+def test_a_box_on_the_exit_learns_no_key_and_no_site(onion_keys):
+    out, tor = asyncio.run(
+        _control_session(
+            b'AUTHENTICATE "kiwi"\r\nONION_CLIENT_AUTH_VIEW\r\nGETINFO stream-status\r\n'
+            b"SIGNAL NEWNYM\r\n",
+            {"ONION_CLIENT_AUTH_VIEW": VIEW},
+        )
+    )
+    assert b"x25519" not in out and out.count(b"250 OK") == 2
+    assert tor[1:] == ["SIGNAL NEWNYM"]
+
+
+def test_circuit_250_in_a_list_is_not_an_answer(onion_keys):
+    onion_keys["mine"] = "me"
+    r = fwd.ControlReplies()
+    r.member = "me"
+    r.passed("GETINFO circuit-status")
+    r.passed("ONION_CLIENT_AUTH_VIEW")
+    lines = [b"250+circuit-status=\r\n", b"250 BUILT $A~a\r\n", b".\r\n", b"650 CIRC 1 X\r\n"]
+    lines += [b"250 OK\r\n", *VIEW.splitlines(keepends=True)]
+    kept = [r.take(x) for x in lines]
+    assert kept[7] == b"" and not r.pending
+    assert kept[:7] + kept[8:] == lines[:7] + lines[8:]
+
+
+# ------------------------------------------------------------- the host listener
+@pytest.mark.parametrize(
+    ("named", "user", "password", "opens"),
+    [
+        (False, None, None, True),
+        (True, "me", "pw", True),
+        (True, "me", None, False),
+        (True, None, "pw", False),
+        (False, "me", None, False),
+        (True, None, None, False),
+    ],
+)
+def test_the_host_listener_never_opens_with_half_a_login(named, user, password, opens):
+    assert (fwd.listener_problem(named, user, password) is None) == opens
+
+
+def test_a_table_without_the_exits_row_is_missing_credentials(tmp_path):
+    table = tmp_path / "t"
+    table.write_text("# name\nse\t\t\t\t\n")
+    assert fwd.in_table(str(table), "se") and not fwd.in_table(str(table), "resi")
+    assert not fwd.in_table(str(tmp_path / "none"), "se")
+
+
+def test_a_name_a_client_sends_writes_one_plain_log_line():
+    got = fwd._describe(fwd.ATYP_DOMAIN, b"a\x1b]0;hi\x07.example\nforwarder: fake")
+    assert got == "a?]0;hi?.example?forwarder: fake"

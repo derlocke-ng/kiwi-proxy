@@ -236,3 +236,37 @@ def test_listening_asks_for_a_socks5_answer_not_just_a_connection():
     with serve(b"\x05\x00") as good, serve(b"") as closed:
         assert REAL_LISTENING(good.getsockname()[1], timeout=2)
         assert not REAL_LISTENING(closed.getsockname()[1], timeout=0)
+
+
+# ------------------------------------------------------------ with a password
+def test_a_port_lent_with_a_password_lets_no_other_user_in(ex, fake, capsys):
+    before = saved(ex)
+    got = acquire.acquire(ex, "kiwi-hotspot", password=True)
+    assert got.username == "lent" and len(got.password) >= 24 and got.password not in repr(got)
+    gw = fake.containers[paths.gateway_name(ex.id)]
+    assert gw["env"]["KF_EXPOSE_CREDS_FILE"].endswith(paths.expose_secret_name(ex.id))
+    assert fake.secrets[paths.expose_secret_name(ex.id)] == f"lent\n{got.password}\n"
+    assert got.password not in json.dumps([gw["env"], gw["labels"]])
+    assert saved(ex) == before
+
+    assert acquire.acquire(ex, "kiwi-hotspot", password=True) == got, "the same handle and login"
+    other = acquire.acquire(ex, "other-app", password=True)
+    assert (other.listener, other.password) == (got.listener, got.password)
+    with pytest.raises(acquire.AcquireError, match="with a password"):
+        acquire.acquire(ex, "third")
+    assert gateway.up(exits.load(ex.id), measure=False).reused, "Kiwi Fox joins it as before"
+    acquire.relinquish(got.handle, "kiwi-hotspot")
+    acquire.relinquish(other.handle, "other-app")
+
+
+def test_an_exits_own_port_stays_as_it_is_set_up(ex, fake):
+    ex.expose = Expose(port=1095)
+    exits.save(ex)
+    got = acquire.acquire(exits.load(ex.id), "kiwi-hotspot", password=True)
+    assert got.listener == "127.0.0.1:1095" and not got.password
+
+
+def test_the_cli_gives_the_login_to_who_asked(ex, fake, capsys):
+    assert cli.main(["acquire", ex.name, "--for", "h", "--with-password", "--json"]) == 0
+    got = json.loads(capsys.readouterr().out)
+    assert got["username"] == "lent" and got["password"]

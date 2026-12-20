@@ -10,6 +10,9 @@ at a time (Kiwi Hotspot), and giving it back.
   it is down, or started over when it runs with nobody in it. Nothing is saved
   in the exit (so nothing reaches a snapshot), and a gateway somebody is in is
   never restarted for it.
+- With `password=True` the lent port asks for a user and a password made for the
+  session, so no other user of this computer gets through it. They are in the
+  Acquired, never in the exit. An exit's own port stays as its owner set it up.
 - While a handle is open the gateway counts as held: release and reap leave it.
   Giving the last one back stops the gateway only when lending started it and
   nobody else holds it or is in it.
@@ -22,15 +25,17 @@ from __future__ import annotations
 
 import json
 import os
+import secrets
 import socket
 import time
 import uuid
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 
 from . import gateway, paths, podman
 from .models import Exit, Expose
 
 LENT_LABEL = gateway.LENT_LABEL
+LENT_WITH_PASSWORD = "password"  # noqa: S105 - the label's value, not one
 LOOPBACK = ("127.0.0.1", "localhost")
 
 
@@ -49,6 +54,8 @@ class Acquired:
     ready: bool
     temporary: bool  # the port was lent for this session (not the exit's own)
     started: bool  # lending started the gateway
+    username: str = ""  # what the port asks for; "" when it asks for nothing
+    password: str = field(default="", repr=False)
 
     def to_json(self) -> dict:
         return asdict(self)
@@ -114,15 +121,19 @@ def _acquired(ex: Exit, rec: dict) -> Acquired:
         handle=rec["handle"], exit_id=ex.id, exit=ex.name, owner=rec["owner"],
         listener=f"127.0.0.1:{rec['port']}", mode=gateway.mode(ex), ready=True,
         temporary=rec["temporary"], started=rec["started"],
+        username=rec.get("username", ""), password=rec.get("password", ""),
     )  # fmt: skip
 
 
-def acquire(ex: Exit, owner: str) -> Acquired:
+def acquire(ex: Exit, owner: str, *, password: bool = False) -> Acquired:
     name = paths.gateway_name(ex.id)
     with gateway.lifecycle(ex.id):
         for rec in handles(ex.id):  # the same owner again: the same handle
             if rec["owner"] == owner and podman.is_running(name):
+                if rec.get("password") and not password:
+                    raise AcquireError(f"{ex.name} is lent with a password; ask for it with one")
                 return _acquired(ex, rec)
+        user = made = ""
         if ex.expose:
             if ex.expose.username or ex.expose.bind not in LOOPBACK:
                 raise AcquireError(
@@ -135,7 +146,16 @@ def acquire(ex: Exit, owner: str) -> Acquired:
         else:
             labels = podman.labels(name) if podman.is_running(name) else {}
             if labels.get(LENT_LABEL):
-                # Lent already, to another owner: the same gateway, the same port.
+                # Lent already, to another owner: the same gateway, the same port, and
+                # what that asks for.
+                held = next((r for r in handles(ex.id) if r["temporary"]), {})
+                user, made = held.get("username", ""), held.get("password", "")
+                if made and not password:
+                    raise AcquireError(
+                        f"{ex.name} is lent to {held['owner']} with a password; ask for it with one"
+                    )
+                if labels[LENT_LABEL] == LENT_WITH_PASSWORD and not made:
+                    raise AcquireError(f"{ex.name} is lent with a password nobody here knows")
                 port = int(labels[paths.EXPOSE_LABEL].rsplit(":", 1)[1])
                 gw = _up(ex)
             else:
@@ -152,8 +172,16 @@ def acquire(ex: Exit, owner: str) -> Acquired:
                     port = free_port()
                 except OSError as exc:
                     raise AcquireError(f"{ex.name}: no free port on this machine ({exc})") from None
-                tmp = ex.model_copy(update={"expose": Expose(bind="127.0.0.1", port=port)})
-                gw = _up(tmp, labels={LENT_LABEL: "1"})
+                if password:
+                    user, made = "lent", secrets.token_urlsafe(24)
+                lent_port = Expose(
+                    bind="127.0.0.1", port=port, username=user or None, has_password=bool(made)
+                )
+                gw = _up(
+                    ex.model_copy(update={"expose": lent_port}),
+                    labels={LENT_LABEL: LENT_WITH_PASSWORD if made else "1"},
+                    expose_password=made or None,
+                )
             temporary = True
         if not listening(port):
             # Not ready, whatever was started: undo it rather than lend a dead port.
@@ -163,14 +191,15 @@ def acquire(ex: Exit, owner: str) -> Acquired:
         rec = {
             "handle": uuid.uuid4().hex, "exit_id": ex.id, "owner": owner, "port": port,
             "temporary": temporary, "started": not gw.reused, "created": int(time.time()),
+            "username": user, "password": made,
         }  # fmt: skip
         _write(rec)
         return _acquired(ex, rec)
 
 
-def _up(ex: Exit, labels: dict[str, str] | None = None):
+def _up(ex: Exit, labels: dict[str, str] | None = None, expose_password: str | None = None):
     try:
-        return gateway.up(ex, labels=labels, measure=False)
+        return gateway.up(ex, labels=labels, measure=False, expose_password=expose_password)
     except gateway.GatewayError as exc:
         raise AcquireError(str(exc)) from None
 

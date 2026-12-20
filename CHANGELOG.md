@@ -1,5 +1,25 @@
 # Changelog
 
+## Unreleased
+
+- **Only Tor Browser learns what Tor Browser does.** Every browser and box on a Tor
+  exit reached the filtered control port, and with it the sites that were open and
+  the keys for onion sites. Tor Browser now signs in as its profile (Kiwi Fox from
+  this release on); anyone else gets Tor's status and New Identity only, and a
+  profile sees and removes only its own keys. With an older Kiwi Fox, the circuit
+  display and onion-site keys wait for its update.
+- **A lent port can ask for a password** (`acquire --with-password`), made for the
+  session, so other users of the computer cannot use it. Kiwi Hotspot does.
+- **A host port never opens with half a login.** On a kiwi-server machine, a user
+  without a password was let in with an empty one, and a password without a user
+  left the port open. Both are refused, by the module and by the gateway.
+- The kiwi-server module runs the gateway image of its own release, not `latest`.
+- A blocklist a gateway downloads has a limit of 32 MiB and five minutes, and one
+  that was cut off no longer replaces a whole one.
+- What servers and containers write is shown without terminal codes, in logs and in
+  the command's output.
+
+
 ## 0.32.1
 
 - `kiwi-proxy snapshot list` no longer fails with two or more items of a kind.

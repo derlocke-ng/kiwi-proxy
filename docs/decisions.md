@@ -83,6 +83,16 @@ gateway's firewall permits that one port as well, and the forwarder filters it o
 events Tor Browser listens to, New Identity and onion-site client keys pass; what
 would change Tor is refused or answered without reaching it.
 
+**The filter asks who is there.** Everything that joins an exit reaches that port: other
+browsers, boxes, tools. Circuits, open streams and onion-site keys are therefore told
+only to a session that signs in with a password made for one member,
+`<member>.<HMAC of the member's name>`, keyed with the password of the exit's Tor
+(`selection.member_password`). No new secret is stored. The filter remembers which
+member added which key, shows and removes a key only for that member, and forgets it
+when the gateway stops. Two Tor Browsers on one exit still share its Tor: a site one
+of them has the key for opens in the other, and each can see the other's circuits.
+Profiles that must be kept apart need an exit each.
+
 **The host listener is the same forwarder, behind its own door.** Publishing an
 exit on the host could have meant a second proxy process outside the namespace.
 Instead the forwarder listens a second time inside it, on 1081, and podman publishes

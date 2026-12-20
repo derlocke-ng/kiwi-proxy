@@ -103,23 +103,36 @@ def rm(name: str, *, force: bool = True, wait: float = 5.0) -> None:
         time.sleep(0.1)
 
 
-_ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
+_ESCAPES = re.compile(
+    r"\x1b\[[0-?]*[ -/]*[@-~]"  # CSI: colours, the cursor
+    r"|\x1b[PX^_\]][^\x07\x1b\x9c]*(?:\x07|\x1b\\|\x9c)"  # OSC (title, links, clipboard), DCS, …
+    r"|\x1b[ -/]*[0-~]"  # the short ones
+)
+_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+
+
+def plain(text: str) -> str:
+    """Text from a container or a server, safe in a terminal: it sets no title,
+    clipboard or link and moves no cursor. Line breaks and tabs stay; any other
+    control character is shown (\\x07)."""
+    text = _ESCAPES.sub("", text).replace("\r\n", "\n").replace("\r", "\n")
+    return _CONTROL.sub(lambda m: f"\\x{ord(m.group()):02x}", text)
 
 
 def logs(name: str, tail: int = 50) -> str:
     """The last `tail` lines a container wrote — stdout and stderr in one stream, as
-    `podman logs` shows them, without terminal colours (a daemon's log is coloured;
-    the error dialog quoting it is not a terminal). Nothing for a container that
+    `podman logs` shows them, without terminal codes (see plain). Nothing for a container that
     is gone."""
     proc = subprocess.run(  # noqa: S603
         ["podman", "logs", "--tail", str(tail), name],
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,
+        errors="replace",
         timeout=120,
         check=False,
     )
-    return _ANSI.sub("", proc.stdout) if proc.returncode == 0 else ""
+    return plain(proc.stdout) if proc.returncode == 0 else ""
 
 
 def exec_(name: str, args: list[str], *, timeout: int = 60) -> subprocess.CompletedProcess:

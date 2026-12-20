@@ -16,9 +16,14 @@ import os
 import socket
 import ssl
 import sys
+import time
 from urllib.parse import urlparse
 
 DEFAULT_URL = "https://ifconfig.co/json"
+# What an answer may weigh and take, all of it: a server that goes on sending would
+# fill this container's memory, and one that drips would never end.
+LIST_LIMITS = (32 << 20, 300.0)  # bytes, seconds
+INFO_LIMITS = (1 << 20, 60.0)
 
 
 def recv_exact(sock: socket.socket, n: int) -> bytes:
@@ -57,6 +62,34 @@ def connect(host: str, port: int, timeout: float = 30.0) -> socket.socket:
     return sock
 
 
+def read_all(sock: socket.socket, most: int, seconds: float) -> bytes:
+    end = time.monotonic() + seconds
+    raw = bytearray()
+    while True:
+        left = end - time.monotonic()
+        if left <= 0:
+            raise OSError(f"the answer took longer than {seconds:.0f} s")
+        sock.settimeout(min(30.0, left))
+        chunk = sock.recv(65536)
+        if not chunk:
+            return bytes(raw)
+        raw += chunk
+        if len(raw) > most:
+            raise OSError(f"the answer is larger than {most >> 20} MiB")
+
+
+def body_of(raw: bytes) -> tuple[str, bytes]:
+    """(status line, body) of an HTTP/1.1 answer; one that was cut off is refused."""
+    head, _, body = raw.partition(b"\r\n\r\n")
+    status, *fields = head.split(b"\r\n")
+    said = {k.strip().lower(): v.strip().lower() for k, _, v in (f.partition(b":") for f in fields)}
+    if b"chunked" in said.get(b"transfer-encoding", b""):
+        body = dechunk(body)
+    elif (length := said.get(b"content-length", b"")).isdigit() and len(body) < int(length):
+        raise OSError("the answer ended early")
+    return status.decode("latin-1"), body
+
+
 def main(argv: list[str]) -> int:
     out = None
     if len(argv) > 2 and argv[1] == "--out":
@@ -72,29 +105,25 @@ def main(argv: list[str]) -> int:
             f"GET {url.path or '/'} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: curl/8.0\r\n"
             "Accept: application/json\r\nConnection: close\r\n\r\n".encode()
         )
-        raw = b""
-        while chunk := sock.recv(65536):
-            raw += chunk
+        raw = read_all(sock, *(LIST_LIMITS if out else INFO_LIMITS))
         sock.close()
+        status, body = body_of(raw)
     except OSError as exc:
         print(f"kf-exitinfo: {exc}", file=sys.stderr)
         return 1
-    head, _, body = raw.partition(b"\r\n\r\n")
-    if b"transfer-encoding: chunked" in head.lower():
-        body = dechunk(body)
-    status = head.split(b"\r\n", 1)[0]
+    said = "".join(c if c.isprintable() else "?" for c in status)
     if out is None:
-        if b" 200 " not in status + b" ":  # a refusal is said, not printed as the answer
+        if " 200 " not in status + " ":  # a refusal is said, not printed as the answer
             print(
-                f"kf-exitinfo: {url.geturl()}: {status.decode('latin-1')} ({len(body)} bytes)",
+                f"kf-exitinfo: {url.geturl()}: {said} ({len(body)} bytes)",
                 file=sys.stderr,
             )
             return 1
         sys.stdout.write(body.decode("utf-8", "replace"))
         return 0
-    if b" 200 " not in status + b" " or len(body) < 1024:
+    if " 200 " not in status + " " or len(body) < 1024:
         print(
-            f"kf-exitinfo: {url.geturl()}: {status.decode('latin-1')} ({len(body)} bytes)",
+            f"kf-exitinfo: {url.geturl()}: {said} ({len(body)} bytes)",
             file=sys.stderr,
         )
         return 1
@@ -106,15 +135,20 @@ def main(argv: list[str]) -> int:
 
 
 def dechunk(body: bytes) -> bytes:
-    out = b""
-    while body:
-        size, _, rest = body.partition(b"\r\n")
-        n = int(size.split(b";")[0] or b"0", 16)
+    out = bytearray()
+    at = 0
+    while True:
+        end = body.find(b"\r\n", at)
+        try:
+            n = int(body[at:end].split(b";")[0], 16) if end >= 0 else -1
+        except ValueError:
+            n = -1
+        if n < 0 or end + 2 + n > len(body):
+            raise OSError("the answer ended early")
         if n == 0:
-            break
-        out += rest[:n]
-        body = rest[n + 2 :]
-    return out
+            return bytes(out)
+        out += body[end + 2 : end + 2 + n]
+        at = end + 2 + n + 2
 
 
 if __name__ == "__main__":

@@ -151,6 +151,12 @@ stops the gateway only when lending started it and nobody else holds or uses
 it. Acquiring again for the same owner gives the same handle; handles are kept
 per exit id, so a rename does not lose them. Python: `kiwi_proxy.acquire`.
 
+`127.0.0.1` belongs to every user of the computer. With `--with-password`, a lent
+port asks for a user and a password made for the session, which the answer carries
+as `username` and `password`. They are kept in your runtime directory until the
+port is given back, and in no setting of the exit. An exit's own host port is used
+as you set it up; then both are empty.
+
 ## Something on the host
 
 No API at all: `kiwi-proxy add NAME … --expose PORT`, `kiwi-proxy up NAME`, and point

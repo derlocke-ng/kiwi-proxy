@@ -51,6 +51,7 @@ import struct
 import sys
 import threading
 import time
+from collections import deque
 from pathlib import Path
 
 LOG = logging.getLogger("forwarder")
@@ -304,12 +305,17 @@ async def _read(reader: asyncio.StreamReader, n: int) -> bytes:
 
 
 def _describe(atyp: int, raw: bytes) -> str:
-    """Human-readable target, for logs only — never fed back into the protocol."""
+    """Human-readable target, for logs only — never fed back into the protocol. A
+    name is whatever bytes a client sent: no line break or terminal code gets out."""
     if atyp == ATYP_IPV4:
         return socket.inet_ntoa(raw)
     if atyp == ATYP_IPV6:
         return socket.inet_ntop(socket.AF_INET6, raw)
-    return raw.decode("ascii", "replace")
+    return printable(raw.decode("ascii", "replace"))
+
+
+def printable(text: str) -> str:
+    return "".join(c if c.isprintable() else "?" for c in text)
 
 
 async def socks5_handshake(
@@ -617,6 +623,23 @@ def read_credentials(path: str) -> tuple[str | None, str | None]:
     return (user or None), (password or None)
 
 
+def listener_problem(named: bool, user: str | None, password: str | None) -> str | None:
+    """Why the host listener must not open with these credentials: a user without a
+    password would be let in with an empty one, a password without a user would
+    leave the port open, and so would credentials that were named and are not there."""
+    if bool(user) != bool(password):
+        return "the host listener needs a user and a password, or neither"
+    if named and not user:
+        return "the host listener's credentials are missing"
+    return None
+
+
+def in_table(path: str, name: str) -> bool:
+    with contextlib.suppress(OSError):
+        return any(ln.split("\t")[0] == name for ln in Path(path).read_text().splitlines())
+    return False
+
+
 def read_table(path: str, name: str) -> tuple[str | None, str | None, str | None, str | None]:
     """One exit's row of a kiwi-server credentials table: name, upstream user and
     password, host user and password, tab-separated. Missing fields are empty."""
@@ -640,6 +663,13 @@ def read_table(path: str, name: str) -> tuple[str | None, str | None, str | None
 # namespace, authenticates to it and lets through only what Tor Browser needs
 # (as Whonix's onion-grater does). Commands that would change Tor are refused or
 # answered "250 OK" without reaching it.
+#
+# Everything that joined the exit reaches the filter: other browsers, boxes. Which
+# sites a Tor Browser has open, and the keys it has for onion sites, are told only
+# to a session that signed in with a password kiwi-proxy made for one member
+# (selection.member_password): "<member>.<HMAC of the member, by Tor's password>".
+# Keys go to the member that added them. Without one, New Identity and Tor's status
+# still work, and a wrong password is not told apart: an older kiwi-fox sends one.
 CONTROL_GETINFO = (
     "version",
     "status/bootstrap-phase",
@@ -652,6 +682,8 @@ CONTROL_GETINFO = (
     "ip-to-country/",
     "onions/current",
 )
+CONTROL_MEMBERS_INFO = {"circuit-status", "stream-status", "onions/current"}
+CONTROL_MEMBERS_EVENTS = {"STREAM", "CIRC"}
 CONTROL_GETCONF = {
     "usebridges",
     "bridge",
@@ -663,12 +695,7 @@ CONTROL_GETCONF = {
     "clientonionauthdir",
 }
 CONTROL_EVENTS = {"STATUS_CLIENT", "NOTICE", "WARN", "ERR", "STREAM", "CIRC", "NEWCONSENSUS"}
-CONTROL_PASS = {
-    "ONION_CLIENT_AUTH_ADD",
-    "ONION_CLIENT_AUTH_REMOVE",
-    "ONION_CLIENT_AUTH_VIEW",
-    "QUIT",
-}
+CONTROL_KEYS = {"ONION_CLIENT_AUTH_ADD", "ONION_CLIENT_AUTH_REMOVE", "ONION_CLIENT_AUTH_VIEW"}
 CONTROL_FAKE_OK = {
     "AUTHENTICATE",
     "AUTHCHALLENGE",
@@ -683,8 +710,70 @@ def _getinfo_allowed(key: str) -> bool:
     return any(key == q or (q.endswith("/") and key.startswith(q)) for q in CONTROL_GETINFO)
 
 
-def control_decide(line: str, socks_port: int) -> tuple[str, str]:
-    """-> ("pass", line to send) | ("reply", reply to give) for one command line."""
+_MEMBER = re.compile(r"[A-Za-z0-9_-]{1,64}")
+ONION_KEYS: dict[str, str] = {}  # onion address -> the member that added its key
+
+
+def control_member(sent: str, key: str) -> str:
+    """The member an AUTHENTICATE argument ("quoted" or hex) proves to be, or ""."""
+    sent = sent.strip()
+    if len(sent) > 1 and sent[0] == sent[-1] == '"':
+        text = re.sub(r"\\(.)", r"\1", sent[1:-1])
+    else:
+        try:
+            text = bytes.fromhex(sent).decode()
+        except ValueError:
+            return ""
+    member, _, proof = text.rpartition(".")
+    want = hmac.new(key.encode(), f"member:{member}".encode(), hashlib.sha256).hexdigest()
+    ok = hmac.compare_digest(proof.encode(), want.encode())
+    return member if ok and _MEMBER.fullmatch(member) else ""
+
+
+def onion_address(text: str) -> str:
+    return text.strip().lower().removesuffix(".onion")
+
+
+class ControlReplies:
+    """Tor's answers, matched to the commands passed on: whose key an accepted ADD
+    was, and only a member's own keys in a VIEW."""
+
+    def __init__(self) -> None:
+        self.member = ""
+        self.pending: deque[tuple[str, str]] = deque()
+        self._data = False  # inside a "250+key=" block, which ends with "."
+
+    def passed(self, line: str) -> None:
+        cmd, _, rest = line.strip().partition(" ")
+        self.pending.append((cmd.upper(), onion_address(rest.split(" ")[0])))
+
+    def take(self, line: bytes) -> bytes:
+        """The line as the client gets it; empty: not told."""
+        if self._data:
+            self._data = line.strip() != b"."
+            return line
+        code, sep = line[:3], line[3:4]
+        if sep == b"+":
+            self._data = True
+            return line
+        if code == b"650" or not self.pending:  # an event, between any two answers
+            return line
+        cmd, address = self.pending[0]
+        if cmd == "ONION_CLIENT_AUTH_VIEW" and line.startswith(b"250-CLIENT "):
+            shown = onion_address(line.split(b" ")[1].decode("ascii", "replace"))
+            return line if ONION_KEYS.get(shown) == self.member else b""
+        if sep == b" ":
+            self.pending.popleft()
+            if code[:1] == b"2" and cmd == "ONION_CLIENT_AUTH_ADD":
+                ONION_KEYS[address] = self.member
+            elif code[:1] == b"2" and cmd == "ONION_CLIENT_AUTH_REMOVE":
+                ONION_KEYS.pop(address, None)
+        return line
+
+
+def control_decide(line: str, socks_port: int, member: str = "") -> tuple[str, str]:
+    """-> ("pass", line to send) | ("reply", reply to give) for one command line of
+    a session that signed in as `member` ("": as nobody)."""
     word, _, rest = line.strip().partition(" ")
     cmd = word.upper()
     if cmd == "PROTOCOLINFO":
@@ -705,6 +794,8 @@ def control_decide(line: str, socks_port: int) -> tuple[str, str]:
         keys = rest.split()
         if keys == ["net/listeners/socks"]:
             return "reply", f'250-net/listeners/socks="127.0.0.1:{socks_port}"\r\n250 OK\r\n'
+        if not member and CONTROL_MEMBERS_INFO & set(keys):
+            return "reply", "552 Unrecognized key\r\n"
         if keys and all(_getinfo_allowed(k) for k in keys):
             return "pass", line
         return "reply", "552 Unrecognized key\r\n"
@@ -714,9 +805,17 @@ def control_decide(line: str, socks_port: int) -> tuple[str, str]:
             return "pass", line
         return "reply", "552 Unrecognized configuration key\r\n"
     if cmd == "SETEVENTS":
-        events = [e for e in rest.split() if e.upper() in CONTROL_EVENTS]
+        told = CONTROL_EVENTS if member else CONTROL_EVENTS - CONTROL_MEMBERS_EVENTS
+        events = [e for e in rest.split() if e.upper() in told]
         return "pass", ("SETEVENTS " + " ".join(events)).rstrip() + "\r\n"
-    if cmd in CONTROL_PASS:
+    if cmd in CONTROL_KEYS and member:
+        owner = ONION_KEYS.get(onion_address(rest.strip().split(" ")[0]), "")
+        if cmd == "ONION_CLIENT_AUTH_ADD" and owner not in ("", member):
+            return "reply", "551 Another profile on this exit has a key for this address\r\n"
+        if cmd == "ONION_CLIENT_AUTH_REMOVE" and owner != member:
+            return "reply", "251 No key of this profile for this address\r\n"
+        return "pass", line
+    if cmd == "QUIT":
         return "pass", line
     return "reply", "510 Command filtered\r\n"
 
@@ -731,15 +830,22 @@ def control_note(line: str, action: str, out: str) -> str | None:
         return "control: new identity (SIGNAL NEWNYM)"
     if action == "reply" and out[:3] in ("510", "552"):
         shown = f"{cmd} {rest.strip()}" if cmd in ("GETINFO", "GETCONF") else cmd
-        return f"control: refused {shown[:120]}"
+        return f"control: refused {printable(shown[:120])}"
     return None
 
 
-async def control_relay(src: asyncio.StreamReader, dst: asyncio.StreamWriter, token: str) -> None:
+async def control_relay(
+    src: asyncio.StreamReader,
+    dst: asyncio.StreamWriter,
+    token: str,
+    replies: ControlReplies | None = None,
+) -> None:
     """Tor's side of a control session, line by line, with the exit token taken
-    out of SOCKS usernames (control_unprefix)."""
+    out of SOCKS usernames (control_unprefix) and other members' keys left out."""
     try:
         while line := await src.readline():
+            if replies and not (line := replies.take(line)):
+                continue
             dst.write(control_unprefix(line, token) if token else line)
             await dst.drain()
     except (ConnectionError, asyncio.IncompleteReadError, OSError, ValueError):
@@ -775,17 +881,24 @@ async def control_session(
         writer.write(b"515 Authentication failed\r\n")
         await shutdown(writer, up_w)
         return
-    relay = asyncio.create_task(control_relay(up_r, writer, token))
+    replies = ControlReplies()
+    relay = asyncio.create_task(control_relay(up_r, writer, token, replies))
     try:
         while line := await reader.readline():
             text = line.decode("utf-8", "replace")
-            action, out = control_decide(text, socks_port)
+            word, _, rest = text.strip().partition(" ")
+            if word.upper() == "AUTHENTICATE":
+                replies.member = control_member(rest, password)
+                if replies.member:
+                    LOG.info("control: %s signed in", replies.member[:8])
+            action, out = control_decide(text, socks_port, replies.member)
             if note := control_note(text, action, out):
                 LOG.info("%s", note)
             if action == "reply":
                 writer.write(out.encode())
                 await writer.drain()
             else:
+                replies.passed(out)
                 up_w.write(
                     out.encode() if out.endswith("\r\n") else (out.rstrip("\r\n") + "\r\n").encode()
                 )
@@ -841,6 +954,13 @@ async def main() -> int:
     )
     servers = [server]
     if expose_port:
+        if table:
+            named = not in_table(table, os.environ.get("KF_EXIT_NAME", ""))
+        else:
+            named = bool(os.environ.get("KF_EXPOSE_CREDS_FILE"))
+        if why := listener_problem(named, in_user, in_password):
+            LOG.error("%s", why)
+            return 2
         inbound = Inbound(in_user, in_password)
         servers.append(
             await asyncio.start_server(

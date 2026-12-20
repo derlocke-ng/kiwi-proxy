@@ -111,7 +111,8 @@ Tor Browser's New Identity, its circuit display and onion-site client keys.
 The gateway lets Tor Browser reach that control port only through a filter:
 commands that read status pass, commands that would change Tor's configuration
 are refused. The control port's password is stored like the exit's other
-passwords.
+passwords. Another browser or a box on the same exit gets Tor's status and New
+Identity there, but not the open sites and circuits or the onion-site keys.
 
 ## VPN exits
 

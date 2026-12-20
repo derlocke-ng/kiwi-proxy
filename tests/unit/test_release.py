@@ -74,6 +74,8 @@ def test_the_server_module_carries_the_same_version():
 
     meta = yaml.safe_load((ROOT / "server-module" / "kiwi-proxy" / "module.yaml").read_text())
     assert meta["module"]["version"] == manifest()["VERSION"]
+    image = next(s["default"] for s in meta["settings"] if s["key"] == "image")
+    assert image.endswith(f"/gateway:{manifest()['VERSION']}"), "never :latest"
 
 
 def test_install_ships_what_setup_reads():

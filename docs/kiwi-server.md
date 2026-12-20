@@ -57,7 +57,7 @@ Each exit takes these keys:
 | `via` and `port` | Instead of `host`: another module of this host's stack, reached at its address on the stack network, for example `tor`. |
 | `expose` | The host port the exit's SOCKS5 is published on. Required. |
 | `username`, `password` | The upstream's credentials. |
-| `expose_user`, `expose_password` | The user and password the host port demands. |
+| `expose_user`, `expose_password` | The user and password the host port demands. Both or neither. |
 | `ip` | The gateway's own address on the stack network. By default the exits take `.200`, `.201` and so on, from `ip_offset`. |
 | `adblock` | `false` turns ad-blocking off for this exit. |
 
@@ -70,14 +70,15 @@ Settings of the module:
 | `adblock` | `true` | Refuses names on the blocklists. |
 | `blocklist_urls` | oisd small | The blocklists, separated by spaces. |
 | `ip_offset` | `200` | The first host address on the stack network that the exits use. |
-| `image` | `ghcr.io/derlocke-ng/kiwi-proxy/gateway:latest` | The gateway image. |
+| `image` | the gateway of the module's own release | The gateway image. It holds the passwords and is the firewall, so it changes only when you update the module. |
 
 ## Ad-blocking on a server
 
 Nothing on the machine downloads blocklists. Each gateway downloads the lists
 in `blocklist_urls` itself, through its own exit, after its firewall is up.
 It repeats this once a day, and every ten minutes until the first download
-works. Its forwarder then refuses connections to the listed names and to every
+works. A download of more than 32 MiB or five minutes is given up, and the list
+that was there stays. Its forwarder then refuses connections to the listed names and to every
 name under them. Each gateway keeps its list in memory, which is why the small
 list is the default here.
 
@@ -93,7 +94,9 @@ a node and `km-proxy-<exit name>` on the master. Each service:
 - reads its credentials from one file for all of the host's exits,
   `<docker_dir>/kn-proxy/credentials` (`km-proxy` on the master), owned by root
   with mode 0600 and mounted read-only. Each gateway reads its own row by its
-  exit name. No password is in a unit file or in the environment;
+  exit name. No password is in a unit file or in the environment. **Known
+  gap:** the file is one for all exits, so each gateway could read the others'
+  rows; kiwi-server's modules cannot write one file per exit yet;
 - uses remote DNS: names go to the upstream, so clients must use `socks5h`.
   The forwarder still refuses listed names when `adblock` is on.
 

@@ -117,3 +117,25 @@ def test_a_secret_is_read_back_exactly(monkeypatch):
     monkeypatch.setattr(podman, "_run", run)
     assert podman.secret_value("kf-mod-x-p") == "probe-456\n"
     assert "--format" not in calls[0]
+
+
+def test_what_a_container_writes_cannot_steer_a_terminal():
+    from kiwi_proxy import podman
+
+    hostile = (
+        "\x1b[31mred\x1b[0m \x1b]0;title\x07t \x1b]8;;https://evil\x1b\\link\x1b]8;;\x1b\\ "
+        "\x1b]52;c;ZXZpbA==\x07c \x1bPq#0\x1b\\d \x9b31mx \x1b]0;open \x07\x08\rnew\r\nünï\tcode\n"
+    )
+    got = podman.plain(hostile)
+    assert not any(ord(c) < 32 and c not in "\n\t" or 0x7F <= ord(c) < 0xA0 for c in got)
+    assert "evil" not in got and "ZXZpbA" not in got and "title" not in got
+    assert "red t link c d" in got and "\nnew\nünï\tcode\n" in got
+
+
+def test_the_command_prints_a_servers_text_plain(capsys):
+    from kiwi_proxy import cli
+
+    cli._p("exit 1.2.3.4", "Ci\x1b]0;x\x07ty")
+    cli._fail("no\x1b[2Jpe")
+    got = capsys.readouterr()
+    assert got.out == "exit 1.2.3.4 City\n" and got.err == "kiwi-proxy: nope\n"

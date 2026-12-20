@@ -177,6 +177,20 @@ def for_exit(ex) -> Selection | None:
     return dataclasses.replace(sel, control_for=ex.id, control_password=password)
 
 
+def member_password(ex, member: str) -> str:
+    """What Tor Browser in `member` (a profile's id) signs in to the gateway's control
+    filter with. Other browsers and boxes on the exit reach the filter too, and get
+    neither its onion-site keys nor what it has open. "" when the exit has no filter."""
+    import hashlib
+    import hmac
+
+    sel = for_exit(ex) if wants_control(ex) else None
+    if sel is None:
+        return ""
+    proof = hmac.new(sel.control_password.encode(), f"member:{member}".encode(), hashlib.sha256)
+    return f"{member}.{proof.hexdigest()}"
+
+
 def lease_for(ex) -> str | None:
     """The lease naming an exit's provider container (see lease_of), with a Tor
     of its own for a Tor Browser exit."""

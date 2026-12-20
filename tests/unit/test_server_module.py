@@ -86,7 +86,8 @@ def test_one_sealed_gateway_per_exit(tmp_path, monkeypatch):
         "kn-proxy-tor.container",
     } <= quadlets
     se = (out / "quadlets" / "kn-proxy-se.container").read_text()
-    assert "Image=ghcr.io/derlocke-ng/kiwi-proxy/gateway:latest" in se
+    version = (ROOT / "kiwi.manifest").read_text().split("VERSION=")[1].split()[0]
+    assert f"Image=ghcr.io/derlocke-ng/kiwi-proxy/gateway:{version}" in se
     assert "AddCapability=NET_ADMIN" in se and "DropCapability=ALL" in se
     assert "PublishPort=10.8.0.25:1081:1081/tcp" in se
     assert "IP=172.128.0.200" in se  # static, clear of the module address plan
@@ -128,3 +129,14 @@ def test_ad_blocking_is_fetched_through_each_exit(tmp_path, monkeypatch):
     assert "Environment=KF_BLOCKLIST_URLS=https://small.oisd.nl/domainswild2" in resi
     se = (out / "quadlets" / "kn-proxy-se.container").read_text()
     assert "KF_BLOCKLIST" not in se  # adblock: false on that exit
+
+
+@pytest.mark.parametrize("half", ["expose_user: me", "expose_password: hunter2"])
+def test_half_a_login_for_the_host_port_is_refused(tmp_path, monkeypatch, capsys, half):
+    exits = f"      se: {{ host: 10.64.0.1, port: 1080, expose: 1081, {half} }}"
+    try:
+        code, _ = render(tmp_path, monkeypatch, exits=exits)
+    except Exception as exc:  # noqa: BLE001 - the renderer may raise or report
+        assert "go together" in str(exc)
+        return
+    assert code and "go together" in capsys.readouterr().err

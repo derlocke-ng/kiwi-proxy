@@ -32,11 +32,12 @@ from .snapshots import items as snapshot_items
 
 
 def _p(*args: object) -> None:
-    print(*args)
+    # Names of cities, errors, logs: much of it comes from servers and containers.
+    print(*(podman.plain(str(a)) for a in args))
 
 
 def _fail(msg: str) -> int:
-    print(f"kiwi-proxy: {msg}", file=sys.stderr)
+    print(podman.plain(f"kiwi-proxy: {msg}"), file=sys.stderr)
     return 1
 
 
@@ -383,13 +384,16 @@ def cmd_acquire(a: argparse.Namespace) -> int:
     from . import acquire
 
     try:
-        got = acquire.acquire(exits.resolve_ref(a.ref), a.owner)
+        got = acquire.acquire(exits.resolve_ref(a.ref), a.owner, password=a.with_password)
     except (acquire.AcquireError, exits.ExitError) as exc:
         return _fail(str(exc))
     if a.json:
         return _json(got.to_json())
     _p(f"{got.exit}: SOCKS5 on {got.listener} for {got.owner} ({got.mode})")
     _p(f"  handle    {got.handle}  (kiwi-proxy relinquish {got.handle} --for {got.owner})")
+    if got.username:
+        _p(f"  user      {got.username}")
+        _p(f"  password  {got.password}")
     if got.temporary:
         _p("  the port is for this session only; nothing in the exit changed")
     return 0
@@ -1683,6 +1687,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     aq.add_argument("ref", help="the exit (name or id)")
     aq.add_argument("--for", dest="owner", required=True, help="who borrows it (kiwi-hotspot)")
+    aq.add_argument(
+        "--with-password",
+        action="store_true",
+        help="a lent port asks for a user and a password made for the session",
+    )
     aq.add_argument("--json", action="store_true")
     aq.set_defaults(func=cmd_acquire)
     rq = sub.add_parser("relinquish", help="give back what acquire lent")

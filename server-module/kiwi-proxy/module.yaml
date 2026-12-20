@@ -40,6 +40,8 @@ validate:
     error: "every kiwi-proxy exit needs host: (the upstream) or via: (a module of this stack)"
   - when: "exits and (exits.values() | selectattr('via', 'defined') | rejectattr('via', 'in', modules) | list)"
     error: "a kiwi-proxy exit's via: names a module that is not on this host"
+  - when: "exits and ((exits.values() | selectattr('expose_user') | rejectattr('expose_password') | list) or (exits.values() | selectattr('expose_password') | rejectattr('expose_user') | list))"
+    error: "a kiwi-proxy exit's expose_user and expose_password go together: a user without a password would be let in with an empty one"
   - when: "exits and ip_offset | int + exits | length > 249"
     error: "kiwi-proxy: ip_offset leaves no room for every exit below .250"
 
@@ -94,4 +96,6 @@ settings:
     default: 200
   - key: image
     group: Advanced
-    default: ghcr.io/derlocke-ng/kiwi-proxy/gateway:latest
+    label: Gateway image
+    help: "The gateway this module was released with. It holds the exits' passwords and is their firewall, so it changes only with the module."
+    default: ghcr.io/derlocke-ng/kiwi-proxy/gateway:0.32.1
