@@ -8,6 +8,7 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -31,6 +32,9 @@ def box(tmp_path):
     for tool in ("systemctl", "podman", "gtk-update-icon-cache", "update-desktop-database"):
         (stub / tool).write_text("#!/bin/sh\nexit 0\n")
         (stub / tool).chmod(0o755)
+    # The launchers run python3: the one of this test run, which has pydantic.
+    (stub / "python3").write_text(f'#!/bin/sh\nexec {sys.executable} "$@"\n')
+    (stub / "python3").chmod(0o755)
     home = tmp_path / "home"
     home.mkdir()
     env = {
