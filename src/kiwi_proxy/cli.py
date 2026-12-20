@@ -1380,10 +1380,14 @@ def cmd_snapshot(a: argparse.Namespace) -> int:
         local = snapshot_items.local_items()
         folder_id = snapshots.folder().id
         rows = []
-        for key in sorted(set(cat) | set(local), key=lambda k: (k[0], (cat.get(k) or [None])[0])):
+
+        def name_of(key: tuple[str, str]) -> str:
+            return local.get(key) or (cat[key][0].name if cat.get(key) else key[1])
+
+        for key in sorted(set(cat) | set(local), key=lambda k: (k[0], name_of(k).lower(), k[1])):
             kind, item = key
             metas = cat.get(key, [])
-            name = local.get(key) or (metas[0].name if metas else item)
+            name = name_of(key)
             if kind in _APP_OF_KIND:
                 state = f"({_APP_OF_KIND[kind]})"
             else:

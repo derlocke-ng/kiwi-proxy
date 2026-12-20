@@ -446,3 +446,17 @@ def test_a_module_restore_that_fails_leaves_nothing_of_itself(purse, monkeypatch
         assert [p.name for p in (state / "keystore").iterdir()] == ["old"]
     else:
         assert not state.exists()
+
+
+def test_the_list_shows_several_items_of_a_kind_by_name(
+    tmp_path, monkeypatch, capsys, empty_podman
+):
+    """It compared snapshots with each other, or with none, and failed."""
+    two_devices(tmp_path, monkeypatch)
+    for name in ("zeta", "Alpha", "mid"):
+        ex = exits.create(name, Endpoint(host="10.64.0.1", port=1080))
+        if name != "mid":  # one that was never snapshotted
+            items.take_exit(ex)
+    code, out = run(monkeypatch, capsys, "snapshot", "list")
+    assert code == 0
+    assert [line.split()[1] for line in out.splitlines()] == ["Alpha", "mid", "zeta"]

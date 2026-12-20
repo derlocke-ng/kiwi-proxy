@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- `kiwi-proxy snapshot list` no longer fails with two or more items of a kind.
+
 ## 0.32.0
 
 - **Several newer copies are a question, not the newest one.** When two other devices
