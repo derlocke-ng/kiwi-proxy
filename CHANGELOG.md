@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- **A port changed while an exit is up is shown as it is:** the row says which address
+  works now and which one after a restart, and Copy copies the one that works now.
+  It showed and copied the new one, which nothing answered on yet.
+
 ## 0.33.2
 
 - **Ad-blocking off and on again brings back the lists you chose** for new exits, not

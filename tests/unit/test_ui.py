@@ -1002,3 +1002,26 @@ def test_the_dns_page_keeps_the_blocklist_and_greys_out_the_last_service():
     rows["cloudflare"].set_active(True)
     assert rows["quad9"].get_sensitive() and not rows["quad9"].get_subtitle()
     assert prefs.load().new_exit_upstreams == ["quad9", "cloudflare"]
+
+
+def test_an_edited_port_is_shown_and_copied_as_it_runs(monkeypatch):
+    """A port edited while the exit is up: the gateway keeps the old one until a restart.
+    The row said, and the copy button copied, the new one, which nothing answered on."""
+    from types import SimpleNamespace
+
+    from kiwi_proxy.models import Expose
+    from kiwi_proxy.ui import window as w
+
+    win = SimpleNamespace(_up={"e1": {"expose": "127.0.0.1:1081"}}, copied=[])
+    win._running_address = lambda ex: w.Window._running_address(win, ex)
+    win._exit = lambda ident: ex
+    win._copy = lambda text, toast: win.copied.append(text)
+    ex = SimpleNamespace(id="e1", expose=Expose(port=1082))
+    w.Window._on_copy_address(win, None, "e1")
+    assert win.copied == ["socks5h://127.0.0.1:1081"]
+    win._up = {"e1": {"expose": "127.0.0.1:1082"}}
+    w.Window._on_copy_address(win, None, "e1")
+    assert win.copied[-1] == "socks5h://127.0.0.1:1082"
+    win._up = {}
+    w.Window._on_copy_address(win, None, "e1")
+    assert win.copied[-1] == "socks5h://127.0.0.1:1082", "down: the saved one"

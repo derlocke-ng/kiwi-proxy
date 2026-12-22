@@ -415,7 +415,11 @@ class Window(Adw.ApplicationWindow):
             bits = [f"{ex.endpoint.label} ({chosen})"]
         else:
             bits = [exits.where(ex)]
-        if ex.expose:
+        now = self._running_address(ex)
+        if ex.expose and now and now != ex.expose.address:
+            # Edited while up: the gateway keeps the port it started with until a restart.
+            bits.append(f"host {now} now · {ex.expose.address} after a restart")
+        elif ex.expose:
             bits.append(f"host {ex.expose.address}")
         if ex.last_exit:
             bits.append(
@@ -521,10 +525,20 @@ class Window(Adw.ApplicationWindow):
                 "Gateway name copied — join it with --network container:…",
             )
 
+    def _running_address(self, ex) -> str | None:
+        """The host address the running gateway has, which an edit changes only at its next
+        start; None when it is down or has none."""
+        return (self._up.get(ex.id) or {}).get("expose") or None
+
     def _on_copy_address(self, _button, ident: str) -> None:
         ex = self._exit(ident)
-        if ex and ex.expose:
-            self._copy(proxy_url(ex), f"Copied {proxy_url(ex)}")
+        if not (ex and ex.expose):
+            return
+        url = proxy_url(ex)
+        now = self._running_address(ex)
+        if now and now != ex.expose.address:  # what works now, not what will after a restart
+            url = url.replace(ex.expose.address, now)
+        self._copy(url, f"Copied {url}")
 
     def _copy(self, text: str, toast: str) -> None:
         Gdk.Display.get_default().get_clipboard().set(text)
