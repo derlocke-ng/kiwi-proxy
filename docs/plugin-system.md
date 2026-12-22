@@ -10,8 +10,7 @@ A provider module is a small plugin in its own repository, installed by
 kiwi-updater like any other Kiwi app. kiwi-proxy finds it on disk, builds its
 container image, starts it when an exit needs it, and points the exit's gateway
 at it. The same exit then serves every app that uses kiwi-proxy: a kiwi-fox
-browser, the tool containers of
-[kiwi-pentesting](https://github.com/derlocke-ng/kiwi-pentesting), and programs
+browser, the tool containers of kiwi-pentesting (not public), and programs
 on the host through a published port.
 
 The contract was part of kiwi-fox before the proxy engine became its own app.
