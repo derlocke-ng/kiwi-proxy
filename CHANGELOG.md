@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.33.4
 
 - Two apps or commands that build the gateway image at the same moment no longer both build it:
   the second waits, then finds it current.
