@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.33.1
 
 - Two windows or apps that read the snapshot folder at the same moment no longer make
   one of them miss what is new there.
