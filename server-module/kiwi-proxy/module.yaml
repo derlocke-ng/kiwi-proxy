@@ -6,7 +6,7 @@ schema_version: "1.0"
 module:
   name: kiwi-proxy
   title: kiwi-proxy exits
-  version: 0.33.1
+  version: 0.33.2
   description: "Sealed SOCKS5 exits for mesh clients — each one a kiwi-proxy gateway whose only route is one upstream (a VPN provider's SOCKS5, a residential proxy, this stack's Tor), published on the host's mesh address"
   category: network
   node_types: [master, node]
@@ -98,4 +98,4 @@ settings:
     group: Advanced
     label: Gateway image
     help: "The gateway this module was released with. It holds the exits' passwords and is their firewall, so it changes only with the module."
-    default: ghcr.io/derlocke-ng/kiwi-proxy/gateway:0.33.1
+    default: ghcr.io/derlocke-ng/kiwi-proxy/gateway:0.33.2
