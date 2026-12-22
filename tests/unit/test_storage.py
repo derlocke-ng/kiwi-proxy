@@ -148,6 +148,19 @@ def test_a_new_exit_starts_with_the_dns_preferences():
     )
     assert prefs.new_exit_dns().services == ["quad9", "cloudflare", "google"]
     assert prefs.new_exit_dns().blocklists == ["oisd-small"]
+    # off keeps the chosen lists for when it is on again
+    prefs.path().write_text('{"new_exit_blocklists": ["oisd-small"]}')
+    p = prefs.load()
+    p.new_exit_blocking = False
+    prefs.save(p)
+    assert prefs.new_exit_dns().blocklists == [] and prefs.load().new_exit_blocklists == ["oisd-small"]
+    p.new_exit_blocking = True
+    prefs.save(p)
+    assert prefs.new_exit_dns().blocklists == ["oisd-small"]
+    # off as written before 0.34 (an empty list): off, with the default for later
+    prefs.path().write_text('{"new_exit_blocklists": []}')
+    assert not prefs.load().new_exit_blocking and prefs.new_exit_dns().blocklists == []
+    assert prefs.load().new_exit_blocklists == ["oisd-big"]
     # Mullvad, chosen while it still ran, is dropped
     prefs.path().write_text('{"new_exit_upstreams": ["mullvad", "quad9"]}')
     assert prefs.new_exit_dns().services == ["quad9"]

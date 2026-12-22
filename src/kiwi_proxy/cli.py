@@ -719,11 +719,11 @@ def cmd_prefs(a: argparse.Namespace) -> int:
             return _fail(str(exc))
         p.new_exit_upstream, changed = p.new_exit_upstreams[0], True
     if a.no_blocklist:
-        p.new_exit_blocklists, changed = [], True
+        p.new_exit_blocking, changed = False, True
     elif a.blocklist:
         if unknown := [b for b in a.blocklist if b not in dns.BLOCKLISTS]:
             return _fail(f"unknown blocklist {unknown}; one of {', '.join(dns.BLOCKLISTS)}")
-        p.new_exit_blocklists, changed = list(a.blocklist), True
+        p.new_exit_blocking, p.new_exit_blocklists, changed = True, list(a.blocklist), True
     if a.tor_never is not None:
         p.tor_never_group, changed = ("" if a.tor_never == "none" else a.tor_never), True
     if a.tor_never_all is not None:
@@ -734,7 +734,8 @@ def cmd_prefs(a: argparse.Namespace) -> int:
         prefs.save(p)
     group = selection.EYES.get(p.tor_never_group, ())
     _p(f"new exits resolve through  {', '.join(p.new_exit_upstreams)} (the fastest)")
-    _p(f"new exits block            {', '.join(p.new_exit_blocklists) or 'nothing'}")
+    lists = ", ".join(p.new_exit_blocklists)
+    _p(f"new exits block            {lists if p.new_exit_blocking else f'nothing ({lists} when on)'}")
     _p(
         f"no Tor exit leaves through {selection.EYES_TITLES[p.tor_never_group]}"
         + (f" ({', '.join(group)})" if group else "")

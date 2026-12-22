@@ -35,8 +35,8 @@ class DnsPage(Adw.PreferencesPage):
             anchor="dns",
         )
         self.block_row = Adw.SwitchRow(title="Block ads and trackers")
-        self.block_row.set_active(bool(p.new_exit_blocklists))
-        self._show_lists(p.new_exit_blocklists or dns.DEFAULT_BLOCKLISTS)
+        self.block_row.set_active(p.new_exit_blocking)
+        self._show_lists(p.new_exit_blocklists)
         self.block_row.connect("notify::active", self._on_block)
         group.add(self.block_row)
         self.add(group)
@@ -51,21 +51,32 @@ class DnsPage(Adw.PreferencesPage):
             services.add(row)
             self.service_rows[name] = row
         self.add(services)
+        self._guard_last()
 
     def _show_lists(self, lists: list[str]) -> None:
         self.block_row.set_subtitle(", ".join(n.replace("-", " ") for n in lists))
 
+    def _guard_last(self) -> None:
+        """The one service left on cannot be switched off, and says why, instead of
+        springing back on."""
+        on = [r for r in self.service_rows.values() if r.get_active()]
+        for row in self.service_rows.values():
+            last = on == [row]
+            row.set_sensitive(not last)
+            row.set_subtitle("at least one stays on" if last else "")
+
     def _on_service(self, row, _param) -> None:
         chosen = [n for n, r in self.service_rows.items() if r.get_active()]
-        if not chosen:  # at least one: the switch just turned off goes back on
+        if not chosen:  # not reachable through the window: the last one is greyed out
             row.set_active(True)
             return
         p = prefs.load()
         p.new_exit_upstreams, p.new_exit_upstream = chosen, chosen[0]
         prefs.save(p)
+        self._guard_last()
 
     def _on_block(self, row, _param) -> None:
         p = prefs.load()
-        p.new_exit_blocklists = list(dns.DEFAULT_BLOCKLISTS) if row.get_active() else []
+        p.new_exit_blocking = row.get_active()
         prefs.save(p)
-        self._show_lists(p.new_exit_blocklists or dns.DEFAULT_BLOCKLISTS)
+        self._show_lists(p.new_exit_blocklists)

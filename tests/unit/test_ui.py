@@ -971,3 +971,27 @@ def test_an_empty_window_names_the_free_plugins_not_installed():
     text = win.free_hint.get_label()
     assert "kiwi install kiwi-plugin-vpn" in text and "kiwi install kiwi-plugin-tor" in text
     assert not win.free_row.get_visible(), "nothing installed offers a free exit"
+
+
+def test_the_dns_page_keeps_the_blocklist_and_greys_out_the_last_service():
+    """Off and on again brought back the default list, not the chosen one; the last
+    service switched itself back on without a word."""
+    from kiwi_proxy import prefs
+    from kiwi_proxy.ui.prefs import DnsPage
+
+    prefs.save(prefs.Prefs(new_exit_upstreams=["quad9", "google"], new_exit_blocklists=["oisd-small"]))
+    page = DnsPage()
+    assert page.block_row.get_subtitle() == "oisd small"
+    page.block_row.set_active(False)
+    assert prefs.new_exit_dns().blocklists == [] and page.block_row.get_subtitle() == "oisd small"
+    page.block_row.set_active(True)
+    assert prefs.new_exit_dns().blocklists == ["oisd-small"]
+
+    rows = page.service_rows
+    assert all(r.get_sensitive() for r in rows.values() if r.get_active())
+    rows["google"].set_active(False)
+    assert not rows["quad9"].get_sensitive() and rows["quad9"].get_subtitle() == "at least one stays on"
+    assert prefs.load().new_exit_upstreams == ["quad9"]
+    rows["cloudflare"].set_active(True)
+    assert rows["quad9"].get_sensitive() and not rows["quad9"].get_subtitle()
+    assert prefs.load().new_exit_upstreams == ["quad9", "cloudflare"]
