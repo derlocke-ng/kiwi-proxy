@@ -7,6 +7,8 @@ wrong moment and would make `kiwi install` look broken. kiwi-fox's own setup cal
 
 from __future__ import annotations
 
+import contextlib
+import fcntl
 import hashlib
 import subprocess
 from collections.abc import Callable
@@ -54,32 +56,50 @@ def image_state(image: str, name: str) -> str:
     return "current" if label == source_hash(name) else "stale"
 
 
+@contextlib.contextmanager
+def build_lock(name: str):
+    """One build of image `name` at a time on this machine, whichever app or command
+    asks: a second waits for the first, then finds the image current."""
+    folder = paths.runtime_dir() / "build-locks"
+    folder.mkdir(parents=True, exist_ok=True)
+    with (folder / f"{name}.lock").open("w") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(fh, fcntl.LOCK_UN)
+
+
 def build_images(progress: Progress | None = None, force: bool = False) -> list[str]:
     root = containers_dir()
     built = []
     for image, name in IMAGES:
         if image_state(image, name) == "current" and not force:
             continue
-        if progress:
-            progress(f"Building the {name} image — this takes a minute…")
-        proc = subprocess.run(  # noqa: S603
-            [
-                "podman",
-                "build",
-                "-t",
-                image,
-                "--label",
-                f"{SOURCE_LABEL}={source_hash(name)}",
-                "-f",
-                str(root / name / "Containerfile"),
-                str(root / name),
-            ],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        if proc.returncode != 0:
-            raise SetupError(f"building {image} failed:\n{proc.stderr[-800:]}")
+        with build_lock(name):
+            # Another app or command may have built it while this one waited.
+            if image_state(image, name) == "current" and not force:
+                continue
+            if progress:
+                progress(f"Building the {name} image — this takes a minute…")
+            proc = subprocess.run(  # noqa: S603
+                [
+                    "podman",
+                    "build",
+                    "-t",
+                    image,
+                    "--label",
+                    f"{SOURCE_LABEL}={source_hash(name)}",
+                    "-f",
+                    str(root / name / "Containerfile"),
+                    str(root / name),
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if proc.returncode != 0:
+                raise SetupError(f"building {image} failed:\n{proc.stderr[-800:]}")
         built.append(image)
     return built
 

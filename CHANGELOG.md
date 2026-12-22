@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Two apps or commands that build the gateway image at the same moment no longer both build it:
+  the second waits, then finds it current.
+
 ## 0.33.3
 
 - **A port changed while an exit is up is shown as it is:** the row says which address

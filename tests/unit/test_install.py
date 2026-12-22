@@ -133,3 +133,36 @@ def test_without_exchange_the_update_works_too(box, tmp_path):
     )
     (tmp_path / "stub" / "mv").chmod(0o755)
     assert box.run().returncode == 0 and box.version().startswith(APP) and box.leftovers() == []
+
+
+def test_two_builds_of_one_image_wait_for_each_other(monkeypatch, tmp_path):
+    """Right after an update, two apps starting at once both found the image old and
+    both built it; the second now waits and finds it current."""
+    import threading
+    import time
+
+    from kiwi_proxy import setup
+
+    state, builds = {"current": False}, []
+
+    def image_state(*_a):
+        return "current" if state["current"] else "stale"
+
+    def build(*_a, **_k):
+        builds.append(1)  # counted at the start: two at once are two
+        time.sleep(0.2)
+        state["current"] = True
+
+    monkeypatch.setattr(setup, "image_state", image_state)
+    monkeypatch.setattr(
+        setup.subprocess,
+        "run",
+        lambda *a, **k: (build(), __import__("subprocess").CompletedProcess(a, 0, "", ""))[1],
+    )
+    runs = [threading.Thread(target=setup.build_images) for _ in range(3)]
+    monkeypatch.setattr(setup, "IMAGES", setup.IMAGES[:1])
+    for t in runs:
+        t.start()
+    for t in runs:
+        t.join()
+    assert len(builds) == 1
