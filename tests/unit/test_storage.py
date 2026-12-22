@@ -153,7 +153,9 @@ def test_a_new_exit_starts_with_the_dns_preferences():
     p = prefs.load()
     p.new_exit_blocking = False
     prefs.save(p)
-    assert prefs.new_exit_dns().blocklists == [] and prefs.load().new_exit_blocklists == ["oisd-small"]
+    assert prefs.new_exit_dns().blocklists == [] and prefs.load().new_exit_blocklists == [
+        "oisd-small"
+    ]
     p.new_exit_blocking = True
     prefs.save(p)
     assert prefs.new_exit_dns().blocklists == ["oisd-small"]
