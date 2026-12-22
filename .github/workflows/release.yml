@@ -6,9 +6,12 @@
 # a maintainer makes and signs it — never CI, whose token would otherwise be
 # the signing key:
 #
-#     git config gpg.format ssh
-#     git config user.signingkey ~/.ssh/<your release key>
-#     git tag -s v1.2.0 -m v1.2.0 && git push origin v1.2.0
+#     kiwi-release setup --key ~/.ssh/<your release key>     (once)
+#     kiwi-release tag --push                                 (per release)
+#
+# or by hand: git config gpg.format ssh; git config user.signingkey <key>;
+# git tag -s v1.2.0 -m v1.2.0 && git push origin v1.2.0. See kiwi-updater's
+# docs/signing.md.
 #
 # This workflow creates no tag and holds no key. For a pushed v* tag it checks
 # that the tag is annotated, signed by a key in .github/allowed_signers, equal
@@ -40,6 +43,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
+          MAIN: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
           release_re='^v?[0-9]+(\.[0-9]+){0,3}$'   # what kiwi accepts as a release tag
@@ -54,13 +58,31 @@ jobs:
               echo "::error::$TAG is a lightweight tag. Release tags are made with: git tag -s $TAG -m $TAG"
               exit 1
           fi
-          if [[ ! -s .github/allowed_signers ]]; then
-              echo "::error::.github/allowed_signers is missing — list the release key(s) in it (ssh-keygen ALLOWED SIGNERS format)"
+          # the tag's own header has to name it: a new ref pointing at the
+          # signed tag object of an older release would pass verify-tag
+          named="$(git cat-file tag "refs/tags/$TAG" | sed -n '1,/^$/s/^tag //p')"
+          if [[ $named != "$TAG" ]]; then
+              echo "::error::$TAG is the tag object of $named, published under another name. Each release needs its own tag: git tag -s $TAG -m $TAG"
               exit 1
           fi
-          if ! git -c gpg.format=ssh -c gpg.ssh.allowedSignersFile=.github/allowed_signers \
-                   verify-tag "$TAG"; then
-              echo "::error::$TAG is not signed by a key in .github/allowed_signers. kiwi would not update to it without a password."
+          # A release is a commit of the default branch, and that branch says who
+          # may sign it: a tag brings its own .github/allowed_signers, which
+          # proves nothing. This file comes from the tag too, so these checks
+          # stop mistakes; what stops a stranger is a repository rule that lets
+          # only admins create, move or delete v* tags.
+          git fetch --quiet origin "+refs/heads/$MAIN:refs/remotes/origin/$MAIN"
+          if ! git merge-base --is-ancestor "$TAG^{commit}" "refs/remotes/origin/$MAIN"; then
+              echo "::error::$TAG is not on $MAIN. Merge first, then tag the merged commit."
+              exit 1
+          fi
+          signers="$RUNNER_TEMP/allowed_signers"
+          git show "refs/remotes/origin/$MAIN:.github/allowed_signers" >"$signers" 2>/dev/null || true
+          if [[ ! -s $signers ]]; then
+              echo "::error::$MAIN has no .github/allowed_signers — list the release key(s) in it (ssh-keygen ALLOWED SIGNERS format)"
+              exit 1
+          fi
+          if ! git -c gpg.format=ssh -c gpg.ssh.allowedSignersFile="$signers" verify-tag "$TAG"; then
+              echo "::error::$TAG is not signed by a key in $MAIN's .github/allowed_signers. kiwi would not update to it without a password."
               exit 1
           fi
 
