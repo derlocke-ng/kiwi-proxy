@@ -979,18 +979,25 @@ def test_the_dns_page_keeps_the_blocklist_and_greys_out_the_last_service():
     from kiwi_proxy import prefs
     from kiwi_proxy.ui.prefs import DnsPage
 
-    prefs.save(prefs.Prefs(new_exit_upstreams=["quad9", "google"], new_exit_blocklists=["oisd-small"]))
+    prefs.save(
+        prefs.Prefs(new_exit_upstreams=["quad9", "google"], new_exit_blocklists=["oisd-small"])
+    )
     page = DnsPage()
     assert page.block_row.get_subtitle() == "oisd small"
     page.block_row.set_active(False)
-    assert prefs.new_exit_dns().blocklists == [] and page.block_row.get_subtitle() == "oisd small"
+    assert prefs.new_exit_dns().blocklists == []
+    assert page.block_row.get_subtitle() == "off: new exits block nothing"
     page.block_row.set_active(True)
     assert prefs.new_exit_dns().blocklists == ["oisd-small"]
+    assert page.block_row.get_subtitle() == "oisd small"
 
     rows = page.service_rows
     assert all(r.get_sensitive() for r in rows.values() if r.get_active())
     rows["google"].set_active(False)
-    assert not rows["quad9"].get_sensitive() and rows["quad9"].get_subtitle() == "at least one stays on"
+    assert (
+        not rows["quad9"].get_sensitive()
+        and rows["quad9"].get_subtitle() == "at least one stays on"
+    )
     assert prefs.load().new_exit_upstreams == ["quad9"]
     rows["cloudflare"].set_active(True)
     assert rows["quad9"].get_sensitive() and not rows["quad9"].get_subtitle()

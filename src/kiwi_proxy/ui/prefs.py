@@ -36,7 +36,7 @@ class DnsPage(Adw.PreferencesPage):
         )
         self.block_row = Adw.SwitchRow(title="Block ads and trackers")
         self.block_row.set_active(p.new_exit_blocking)
-        self._show_lists(p.new_exit_blocklists)
+        self._show_lists(p)
         self.block_row.connect("notify::active", self._on_block)
         group.add(self.block_row)
         self.add(group)
@@ -53,8 +53,12 @@ class DnsPage(Adw.PreferencesPage):
         self.add(services)
         self._guard_last()
 
-    def _show_lists(self, lists: list[str]) -> None:
-        self.block_row.set_subtitle(", ".join(n.replace("-", " ") for n in lists))
+    def _show_lists(self, p: prefs.Prefs) -> None:
+        """The lists a new exit blocks with; off, it blocks nothing and says so."""
+        lists = ", ".join(n.replace("-", " ") for n in p.new_exit_blocklists)
+        self.block_row.set_subtitle(
+            lists if p.new_exit_blocking else "off: new exits block nothing"
+        )
 
     def _guard_last(self) -> None:
         """The one service left on cannot be switched off, and says why, instead of
@@ -79,4 +83,4 @@ class DnsPage(Adw.PreferencesPage):
         p = prefs.load()
         p.new_exit_blocking = row.get_active()
         prefs.save(p)
-        self._show_lists(p.new_exit_blocklists)
+        self._show_lists(p)

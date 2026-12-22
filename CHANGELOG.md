@@ -3,7 +3,7 @@
 ## Unreleased
 
 - **Ad-blocking off and on again brings back the lists you chose** for new exits, not
-  the default ones.
+  the default ones. While it is off, the page says that new exits block nothing.
 - The last DNS service for new exits is greyed out and says that one stays on. It
   switched itself back on without a word.
 - The docs no longer link to kiwi-pentesting, which is not public.

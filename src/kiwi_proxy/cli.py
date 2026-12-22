@@ -735,7 +735,7 @@ def cmd_prefs(a: argparse.Namespace) -> int:
     group = selection.EYES.get(p.tor_never_group, ())
     _p(f"new exits resolve through  {', '.join(p.new_exit_upstreams)} (the fastest)")
     lists = ", ".join(p.new_exit_blocklists)
-    _p(f"new exits block            {lists if p.new_exit_blocking else f'nothing ({lists} when on)'}")
+    _p(f"new exits block            {lists if p.new_exit_blocking else 'nothing'}")
     _p(
         f"no Tor exit leaves through {selection.EYES_TITLES[p.tor_never_group]}"
         + (f" ({', '.join(group)})" if group else "")
