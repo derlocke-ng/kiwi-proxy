@@ -12,6 +12,10 @@
   folder becomes format 2 with it. A device with an older version changes nothing in it, but
   does not start its profiles and boxes until it is updated.
   Until then nothing changes. Snapshots made before stay readable, and it can be turned off.
+- **A copy you gave up is not offered again.** After you took the other device's copy, both
+  devices still said that both had changed, and offered the copy you had just replaced. Now
+  your choice counts, and the other device learns it with the next snapshot. The replaced copy
+  stays in the history.
 - A snapshot folder made by a newer version no longer keeps a profile or a box from starting.
 - Choosing a snapshot folder that has not fully arrived yet says so, not "is not empty".
 - A snapshot file that was damaged or deleted is noticed: the next snapshot writes its data

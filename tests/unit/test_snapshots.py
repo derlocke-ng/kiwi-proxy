@@ -369,6 +369,53 @@ def test_two_newer_copies_are_a_choice_not_the_newest(tmp_path, monkeypatch):
     assert snapshots.relation("exit", "e", here=True).state == "same"
 
 
+def test_a_choice_between_two_copies_is_asked_for_once(tmp_path, monkeypatch):
+    shared, item = tmp_path / "shared", ("profile", "p1")
+
+    def pc(name: str) -> None:
+        device(tmp_path, monkeypatch, name)
+        snapshots.setup(shared, PASS, device_name=name)
+
+    def take(text: str):
+        snapshots.mark_changed(*item)
+        return snapshots.take(*item, "work", text_fill(text))
+
+    def state() -> str:
+        return snapshots.relation(*item, here=True).state
+
+    def bring(sid: str, here: bool = True) -> None:
+        snapshots.restore(*item, sid, lambda _s, _m: None, here=here, keep_current=lambda: None)
+
+    pc("lime")
+    first = take("a")
+    pc("titan")
+    bring(first.id, here=False)
+    theirs = take("titan's")
+    pc("lime")
+    ours = take("lime's")
+    assert state() == "diverged"
+    bring(theirs.id)
+    assert state() == "same", "lime chose titan's"
+    pc("titan")
+    assert state() == "diverged", "titan cannot know it yet"
+    pc("lime")
+    take("goes on")
+    assert state() == "same"
+    pc("titan")
+    assert state() == "folder_newer"
+    assert ours.id in {m.id for m in snapshots.history(*item)}, "the other copy can still be had"
+    # a line that comes later is a new question
+    late = take("titan was offline")
+    pc("lime")
+    assert state() == "diverged"
+    bring(late.id)
+    assert state() == "same"
+    take("lime goes on")
+    # going back to an older one of a line is no such choice
+    bring(theirs.id)
+    assert state() == "folder_newer"
+
+
 def test_both_changed_names_the_other_device(tmp_path, monkeypatch):
     device(tmp_path, monkeypatch, "lime")
     snapshots.setup(tmp_path / "shared", PASS, device_name="lime")

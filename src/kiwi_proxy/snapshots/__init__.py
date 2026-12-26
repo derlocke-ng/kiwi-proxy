@@ -523,6 +523,10 @@ def relation(
     st = _load_state(folder_id, kind, item)
     if st.base is None:
         return Relation("diverged", head, heads, heads)  # a copy of unknown origin
+    # A line this copy won over is answered, though no snapshot says so yet.
+    open_ = [h for h in heads if h.id not in st.ancestors]
+    if open_:
+        heads, head = open_, open_[0]
     if len(heads) > 1:
         # Also when all of them came from the copy here: that does not say which.
         others = [h for h in heads if h.id != st.base]
@@ -579,6 +583,7 @@ def restore(
     with _item_lock(kind, item):
         _clear_stale(root)
         staging = Path(tempfile.mkdtemp(prefix=".restore-", dir=root))
+        given_up = _load_state(opened.id, kind, item).base if here else None
         protect = [meta.id]
         try:
             opened.extract(meta, staging)
@@ -591,10 +596,24 @@ def restore(
             apply(staging, meta)
         finally:
             shutil.rmtree(staging, ignore_errors=True)
-        _save_state(opened.id, kind, item, ItemState(meta.id, list(meta.ancestors), False))
+        _save_state(
+            opened.id, kind, item, ItemState(meta.id, _after_choosing(meta, metas, given_up), False)
+        )
         with contextlib.suppress(SnapshotError, OSError):
             opened.prune(kind, item, s.keep, protect=tuple(protect))
     return meta
+
+
+def _after_choosing(meta: Meta, metas: list[Meta], given_up: str | None) -> list[str]:
+    """The ancestors of a copy just restored. This device's own line (`given_up`: the
+    snapshot its copy came from), which the user replaced, counts as past from now on: else
+    it would be offered again as if it were new, here and on every other device. Another
+    device's line that was not taken stays a question."""
+    past = [
+        h for h in _line_heads(metas) if h.id == given_up != meta.id and meta.id not in h.ancestors
+    ]
+    line = [*(h.id for h in past), *meta.ancestors, *(a for h in past for a in h.ancestors)]
+    return [a for a in dict.fromkeys(line) if a != meta.id][:ANCESTORS]
 
 
 def _clear_stale(root: Path) -> None:
