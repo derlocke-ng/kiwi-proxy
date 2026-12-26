@@ -226,7 +226,7 @@ class SnapshotsPage(Adw.PreferencesPage):
             self.pieces_row,
             "A snapshot of a big profile or box then writes only the parts that are new, not "
             "all of it again. Update Kiwi Proxy on all your devices first: one older than "
-            "0.35 does not start its profiles and boxes until it is updated. You can turn it "
+            "0.35 reports errors and takes no snapshots until it is updated. You can turn it "
             "off again.",
             app="kiwi-proxy",
         )
@@ -427,8 +427,8 @@ class SnapshotsPage(Adw.PreferencesPage):
         dialog = Adw.AlertDialog(
             heading="Are all your devices updated?",
             body="Every device that shares this folder needs Kiwi Proxy 0.35 or later. One "
-            "that is older does not start its profiles and boxes any more until you update "
-            "it.\n\nThis is new. You can wait with it, and turn it off again.",
+            "that is older reports an error whenever you start a profile or a box, and takes no "
+            "snapshots, until you update it.\n\nThis is new. You can wait with it, and turn it off again.",
         )
         dialog.add_response("cancel", "Cancel")
         dialog.add_response("on", "Turn On")

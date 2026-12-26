@@ -49,6 +49,7 @@ from . import crypt, pieces
 from .errors import NotReady, SnapshotError
 
 FORMAT = 2  # 1: every snapshot is whole. 2: some may be in pieces, which 1 cannot read
+UNDO_FOR = 3  # snapshots an undo copy in pieces stays for at least, once pieces are off
 WHOLE = 1  # what a folder is until someone turns pieces on for it
 MARK = "kiwi-snapshots"
 FOLDER_FILE = "folder.json"
@@ -729,6 +730,13 @@ class Folder:
                 newest["aside", meta.device_id] = meta
             if meta.pieces is not None and meta.id in own and self.in_pieces:
                 newest["pieces", meta.device_id] = meta
+        if not self.in_pieces:
+            # An undo copy in pieces is given up once this device has gone on for a while:
+            # else the folder never gets back to what an older version can read.
+            for key, meta in list(newest.items()):
+                last = max(m.seq for m in metas if m.device_id == key[1])
+                if meta.pieces is not None and last - meta.seq >= max(keep, UNDO_FOR):
+                    del newest[key]
         keepers |= {m.id for m in newest.values()}
         keepers &= {m.id for m in mine}
         for meta in mine:

@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- "Send only what changed" says exactly what a device with an older version does: it reports an
+  error when a profile or a box starts, and takes no snapshots, until it is updated.
+- Turned off again, the folder gets back to what an older version can read. An undo copy could
+  prevent that for good.
+
 ## 0.35.0
 
 - **Snapshots can send only what changed.** This is new and off; you can wait with it. Turn it on in Preferences, Snapshots, or with

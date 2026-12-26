@@ -142,10 +142,11 @@ kiwi-proxy snapshot set --only-changes on     # off goes back
 ```
 
 **Update Kiwi Proxy to 0.35.0 or later on every device that shares the folder first.** The
-setting is kept in the folder, so it holds for all of them. On a
-device with an older version, Kiwi Fox and Kiwi Custodia then do not start profiles and
-boxes until you update it: they say that the folder was made by a newer version. Nothing is
-lost, and the older version changes nothing in the folder.
+setting is kept in the folder, so it holds for all of them. A
+device with an older version changes nothing in the folder and takes no snapshots until you
+update it. Kiwi Fox and Kiwi Custodia report an error there when you start a profile or a box
+("made by a newer version"), although it does start. If you take a newer copy after the
+update, what you did there in the meantime is kept as a snapshot first.
 
 - The files of an item bigger than 4 MB are cut into pieces of 64 kB. A snapshot writes the
   pieces that this device's earlier snapshots of the item do not have, and a list of all its
@@ -160,8 +161,9 @@ lost, and the older version changes nothing in the folder.
   pieces.
 - A file that is damaged or gone is never built on: the next snapshot writes its pieces
   again. Snapshots that share a damaged file cannot be restored, and say so.
-- When you turn it off, new snapshots are whole again. Once no snapshot in pieces is left,
-  an older Kiwi Proxy can use the folder again.
+- When you turn it off, new snapshots are whole again. An older Kiwi Proxy can use the folder
+  again once no snapshot in pieces is left: after each device has taken as many new ones of
+  each item as you keep, and at least three. Remove devices you no longer have.
 - Snapshots made before stay readable either way.
 
 ### A device you no longer have

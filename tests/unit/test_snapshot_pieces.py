@@ -186,6 +186,24 @@ def test_nothing_changes_until_it_is_turned_on_and_it_can_be_turned_off(tmp_path
     assert tree(bring(last.id, tmp_path / "back", here=True)) == tree(home)
 
 
+def test_turned_off_an_undo_copy_does_not_hold_the_folder_back(pc, tmp_path):
+    keep(1)
+    home = a_profile(tmp_path)
+    take(home)
+    undo = take(home, aside=True)
+    snapshots.set_pieces(False)
+    says = lambda: json.loads((tmp_path / "shared" / "folder.json").read_text())["format"]  # noqa: E731
+    kept = lambda: undo.id in {m.id for m in snapshots.history(*ITEM)}  # noqa: E731
+    for seed in range(2):
+        change(home, seed)
+        take(home)
+    assert kept() and says() == 2, "still the way back"
+    change(home, 9)
+    last = take(home)
+    assert not kept() and says() == 1 and not files("pack") and not files("list")
+    assert tree(bring(last.id, tmp_path / "there", here=True)) == tree(home)
+
+
 def test_an_app_that_cannot_read_pieces_says_to_update(pc, tmp_path, monkeypatch):
     take(a_profile(tmp_path))
     assert Folder.at(tmp_path / "shared").format == 2
