@@ -26,6 +26,7 @@ import socket
 import tarfile
 import tempfile
 import threading
+import time
 import uuid
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
@@ -492,6 +493,7 @@ def relation(
 ) -> Relation:
     """Compare this device's copy with the folder. `metas` (newest first) and
     `folder_id` save a folder read when the caller has them."""
+    opened = None
     if metas is None or folder_id is None:
         opened = folder()
         metas, folder_id = opened.metas(kind, item), opened.id
@@ -510,7 +512,10 @@ def relation(
         return Relation("diverged", others[0], heads, others)
     assert head is not None
     if head.id == st.base:
-        return Relation("changed_here" if st.changed else "same", head, heads)
+        # A file of it is gone (deleted, or by another device that did not know of it):
+        # this device still has the copy, so the next snapshot is due.
+        lost = opened is not None and head.pieces is not None and not opened.ready(head)
+        return Relation("changed_here" if st.changed or lost else "same", head, heads)
     if st.base in head.ancestors:
         return Relation("diverged" if st.changed else "folder_newer", head, heads)
     if head.id in st.ancestors:
@@ -555,6 +560,7 @@ def restore(
     root = staging_root or paths.data_dir()
     root.mkdir(parents=True, exist_ok=True)
     with _item_lock(kind, item):
+        _clear_stale(root)
         staging = Path(tempfile.mkdtemp(prefix=".restore-", dir=root))
         protect = [meta.id]
         try:
@@ -572,6 +578,16 @@ def restore(
         with contextlib.suppress(SnapshotError, OSError):
             opened.prune(kind, item, s.keep, protect=tuple(protect))
     return meta
+
+
+def _clear_stale(root: Path) -> None:
+    """What a restore cut off by a power failure left unpacked, unencrypted, a day ago or
+    longer: no restore takes that long."""
+    for pattern in (".restore-*", ".packs-*"):
+        for left in root.glob(pattern):
+            with contextlib.suppress(OSError):
+                if time.time() - left.stat().st_mtime > 86400:
+                    shutil.rmtree(left, ignore_errors=True)
 
 
 def forget(kind: str, item: str) -> int:

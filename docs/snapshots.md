@@ -111,6 +111,7 @@ kiwi-snapshots/
   check.gpg                     proves a passphrase is the right one
   items/<key>/<id>.meta.gpg     what the snapshot is: name, device, time, lineage
   items/<key>/<id>.snap.gpg     the data
+  items/<key>/<id>.list.gpg     of a big one: its files, and where their pieces lie
   items/<key>/inuse-<device>.gpg   "in use on lime" (profiles and boxes)
 ```
 
@@ -125,6 +126,18 @@ device uses the item again, or until you say **Not in use any more** on another 
   new snapshots are new files, old ones are deleted. A sync client has nothing to
   merge and nothing to make conflict copies of; a conflict copy it makes anyway is
   ignored.
+- **A big item is stored in pieces, and only what changed is written.** Up to 4 MB, a
+  snapshot is one whole archive. Above that, its files are cut into pieces of 64 kB. The
+  snapshot writes the pieces that no earlier snapshot of the item has, and a list of all
+  its files. A browser profile of 614 MB, once stored, took 2 to 13 MB for each snapshot
+  after that.
+- The data of an older snapshot stays while a newer one needs it, and for 14 days after.
+  When most of it is no longer used, or after 100 snapshots in a row, a full copy is written
+  again. A file that is damaged or gone is never built on: the next snapshot writes its
+  pieces again.
+- **Update Kiwi Proxy on every device.** With its first snapshot in pieces, which Kiwi Proxy
+  0.35.0 introduced, the folder becomes format 2. An older version then says that the folder
+  was made by a newer one, and leaves it alone. Snapshots made before stay readable.
 - A snapshot whose data has not fully arrived yet shows as "still arriving" and
   cannot be restored until it has.
 
@@ -144,6 +157,28 @@ gpg -d FILE.snap.gpg | zstd -d | tar -x
 
 (`kiwi-proxy snapshot history NAME` says which file is which; the meta files are
 JSON, `gpg -d FILE.meta.gpg`.)
+
+When there is a `.list.gpg` beside it, the snapshot is in pieces. Decrypt the list, and
+every `.snap.gpg` in the same folder, into one place (`gpg -d ID.snap.gpg | zstd -d >
+ID.snap`, the same for `ID.list`). This script then makes a tar archive of it:
+
+```python
+# open-pieces.py: python3 open-pieces.py ID out.tar
+import io, json, sys, tarfile
+
+doc = json.load(open(sys.argv[1] + ".list"))
+def piece(n):
+    _sha256, pack, offset, length = doc["pieces"][n]
+    with open(doc["packs"][pack][0] + ".snap", "rb") as f:
+        f.seek(offset)
+        return f.read(length)
+with tarfile.open(sys.argv[2], "w") as tar:
+    for file in doc["files"]:
+        info = tarfile.TarInfo(file["name"])
+        info.type, info.linkname = file["type"].encode(), file["linkname"]
+        info.mode, info.mtime, info.size = file["mode"], file["mtime"], file["size"]
+        tar.addfile(info, io.BytesIO(b"".join(map(piece, file["pieces"]))))
+```
 
 On a machine without a Secret Service (a server over SSH) the passphrase is kept
 the way kiwi-proxy keeps every other password there: a 0600 file under

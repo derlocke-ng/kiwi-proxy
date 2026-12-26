@@ -1310,7 +1310,7 @@ def _snap_line(meta: snapshots.Meta) -> str:
     aside = " · kept before a restore" if meta.aside else ""
     return (
         f"{meta.id}  {snapshots.when_text(meta.created):20} {meta.device:12} "
-        f"{snapshots.size_text(meta.size):>8}{aside}"
+        f"{snapshots.size_text(meta.sent):>8}{aside}"
     )
 
 
@@ -1430,7 +1430,7 @@ def cmd_snapshot(a: argparse.Namespace) -> int:
                 meta = snapshot_items.take_exit(exits.load(item))
             else:
                 meta = snapshot_items.take_module(item)
-            _p(f"{kind} {name}: snapshot taken ({snapshots.size_text(meta.size)})")
+            _p(f"{kind} {name}: snapshot taken ({snapshots.size_text(meta.sent)})")
         return 0
     if cmd == "history":
         kind, item, name, _here = _snapshot_ref(a.ref)

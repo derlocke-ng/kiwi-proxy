@@ -25,6 +25,7 @@ import tempfile
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
+from typing import BinaryIO
 
 from .. import paths
 from .errors import BadPassphrase, SnapshotError
@@ -169,10 +170,22 @@ class _NoHardLinks(dict):
         return False
 
 
-def encrypt_tar(out: Path, passphrase: str, fill: Callable[[tarfile.TarFile], None]) -> None:
-    """Stream a tar archive that `fill` writes, through zstd, into gpg, into `out`.
+def write_tar(fh: BinaryIO, fill: Callable[[tarfile.TarFile], None]) -> None:
+    """Write the tar archive `fill` makes into the stream `fh`."""
+    with tarfile.open(fileobj=fh, mode="w|", format=tarfile.PAX_FORMAT) as tar:
+        tar.inodes = _NoHardLinks()
+        fill(tar)
 
-    Nothing unencrypted touches the disk: tar goes into zstd's stdin, zstd's output
+
+def encrypt_tar(out: Path, passphrase: str, fill: Callable[[tarfile.TarFile], None]) -> None:
+    """The archive `fill` writes, encrypted into `out`."""
+    encrypt_stream(out, passphrase, lambda fh: write_tar(fh, fill))
+
+
+def encrypt_stream(out: Path, passphrase: str, feed: Callable[[BinaryIO], None]) -> None:
+    """Stream what `feed` writes, through zstd, into gpg, into `out`.
+
+    Nothing unencrypted touches the disk: it goes into zstd's stdin, zstd's output
     is gpg's input, and gpg writes the file. On any failure `out` is removed."""
     if missing := missing_tools():
         raise SnapshotError(f"snapshots need {' and '.join(missing)}, which this machine lacks")
@@ -205,9 +218,7 @@ def encrypt_tar(out: Path, passphrase: str, fill: Callable[[tarfile.TarFile], No
         zstd.stdout.close()  # gpg holds it now
         broken = False
         try:
-            with tarfile.open(fileobj=zstd.stdin, mode="w|", format=tarfile.PAX_FORMAT) as tar:
-                tar.inodes = _NoHardLinks()
-                fill(tar)
+            feed(zstd.stdin)
         except BrokenPipeError:
             broken = True
         except BaseException:
@@ -243,13 +254,25 @@ def _member_filter(member: tarfile.TarInfo, dest: str) -> tarfile.TarInfo | None
     return tarfile.data_filter(member, dest)
 
 
+def read_tar(fh: BinaryIO, dest: Path) -> None:
+    """Unpack the tar archive in the stream `fh` into `dest`."""
+    dest.mkdir(parents=True, exist_ok=True)
+    with tarfile.open(fileobj=fh, mode="r|") as tar:
+        tar.extractall(dest, filter=_member_filter)
+
+
 def decrypt_tar(path: Path, passphrase: str, dest: Path) -> None:
     """Unpack the archive in `path` into `dest`. gpg checks the file's integrity only
     at its end, so a failure after files were written raises too: the caller unpacks
     into a staging folder and keeps nothing of it then."""
+    decrypt_stream(path, passphrase, lambda fh: read_tar(fh, dest))
+
+
+def decrypt_stream(path: Path, passphrase: str, take: Callable[[BinaryIO], None]) -> None:
+    """Hand the decrypted, unpacked content of `path` to `take`. What `take` got counts
+    only when this returns: gpg finds a changed file at its end."""
     if missing := missing_tools():
         raise SnapshotError(f"snapshots need {' and '.join(missing)}, which this machine lacks")
-    dest.mkdir(parents=True, exist_ok=True)
     with (
         _gpg_home() as home,
         tempfile.TemporaryFile() as zstd_err,
@@ -276,9 +299,8 @@ def decrypt_tar(path: Path, passphrase: str, dest: Path) -> None:
         assert zstd.stdout is not None
         problem: Exception | None = None
         try:
-            with tarfile.open(fileobj=zstd.stdout, mode="r|") as tar:
-                tar.extractall(dest, filter=_member_filter)
-            while zstd.stdout.read(CHUNK):  # the padding after the archive
+            take(zstd.stdout)
+            while zstd.stdout.read(CHUNK):  # the padding after an archive
                 pass
         except (tarfile.TarError, OSError, ValueError) as exc:
             problem = exc

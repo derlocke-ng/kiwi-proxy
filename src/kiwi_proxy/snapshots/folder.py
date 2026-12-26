@@ -6,7 +6,9 @@
       folder.json                   {"format": 1, "kind": "kiwi-snapshots", "id": …}
       check.gpg                     encrypted {"id": …, "salt": …}: proves a passphrase
       items/<key>/<sid>.meta.gpg    what the snapshot is (name, device, time, parent…)
-      items/<key>/<sid>.snap.gpg    the data: tar, zstd, gpg
+      items/<key>/<sid>.snap.gpg    the data: tar, zstd, gpg; of a big one the pieces
+                                    no earlier snapshot of the item has (``pieces``)
+      items/<key>/<sid>.list.gpg    of a big one: its files, and where their pieces lie
       items/<key>/inuse-<device id>.gpg   "in use on lime since 14:00"
 
 Nothing in a name says what it is: ``<key>`` is an HMAC of kind and item id under a
@@ -32,16 +34,18 @@ import re
 import shutil
 import tarfile
 import tempfile
+import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from .. import paths
-from . import crypt
+from . import crypt, pieces
 from .errors import NotReady, SnapshotError
 
-FORMAT = 1
+FORMAT = 2  # 1: every snapshot is whole. 2: some are in pieces, which 1 cannot read
+WHOLE = 1  # what a new folder is until its first snapshot in pieces
 MARK = "kiwi-snapshots"
 FOLDER_FILE = "folder.json"
 CHECK_FILE = "check.gpg"
@@ -49,6 +53,10 @@ ITEMS = "items"
 _SID = re.compile(r"^[0-9a-f]{16}$")
 _META = ".meta.gpg"
 _SNAP = ".snap.gpg"
+_LIST = ".list.gpg"
+# A pack nothing needs any more stays this long: another device, away from the sync, may
+# just have written a snapshot that builds on it.
+LOOSE_DAYS = 14
 _INUSE = "inuse-"
 
 
@@ -97,7 +105,22 @@ class Meta:
     version: str
     extra: dict = field(default_factory=dict)
     aside: bool = False  # kept before a restore replaced it; never the line's head
-    format: int = FORMAT
+    format: int = WHOLE
+    # Of one in pieces: {"list": [size, sha256], "needs": {pack: [size, sha256]},
+    # "full": bytes of all its files, "chain": snapshots since the last full one}.
+    # `size` and `sha256` are its own pack's; size 0: it brought nothing new.
+    pieces: dict | None = None
+
+    @property
+    def sent(self) -> int:
+        """What this snapshot added to the folder."""
+        return self.size + (self.pieces["list"][0] if self.pieces is not None else 0)
+
+    @property
+    def total(self) -> int:
+        """What a device without any of it has to fetch."""
+        needs = self.pieces["needs"].values() if self.pieces is not None else ()
+        return self.sent + sum(size for size, _sha in needs)
 
     def to_json(self) -> bytes:
         d = asdict(self)
@@ -123,6 +146,52 @@ def _digest(path: Path) -> tuple[int, str]:
             size += len(chunk)
             h.update(chunk)
     return size, h.hexdigest()
+
+
+def _intact(path: Path, size: int, sha: str) -> bool:
+    try:
+        got = _digest(path)
+    except OSError:
+        return False
+    return got[0] == size and hmac.compare_digest(got[1], sha)
+
+
+class _Base:
+    """What a new snapshot of an item can build on: the snapshot this device's copy came
+    from, or else the newest one. Only packs that are here and undamaged: a new snapshot
+    never leans on a file that is lost, but writes its pieces again."""
+
+    def __init__(self, folder: Folder, kind: str, item: str, parent: str | None) -> None:
+        self._folder, self._of, self._parent = folder, (kind, item), parent
+        self.packs: dict[str, list] = {}  # pack -> [size, sha256]
+        self.chain = 0
+
+    def listing(self) -> pieces.Listing | None:
+        metas = [m for m in self._folder.metas(*self._of) if m.pieces is not None]
+        metas.sort(key=lambda m: m.id != self._parent)  # the parent first, then newest first
+        directory = self._folder.item_dir(*self._of)
+        for meta in metas[:2]:
+            assert meta.pieces is not None
+            try:
+                path = directory / f"{meta.id}{_LIST}"
+                if not _intact(path, *meta.pieces["list"]):
+                    continue
+                found = pieces.read_listing(path, self._folder._pass())
+            except SnapshotError:
+                continue
+            described = dict(meta.pieces["needs"])
+            if meta.sha256:
+                described[meta.id] = [meta.size, meta.sha256]
+            keep = {
+                p
+                for p in pieces.worth_keeping(found, meta.pieces["chain"])
+                if p in described and _intact(directory / f"{p}{_SNAP}", *described[p])
+            }
+            self.packs = {p: list(described[p]) for p in keep}
+            self.chain = meta.pieces["chain"]
+            found.where = {h: at for h, at in found.where.items() if at[0] in keep}
+            return found
+        return None
 
 
 class Folder:
@@ -173,7 +242,7 @@ class Folder:
         crypt.encrypt_bytes(json.dumps({"id": folder_id, "salt": salt}).encode(), part, passphrase)
         _replace_from_part(part, path / CHECK_FILE)
         marker = path / (FOLDER_FILE + ".part")
-        marker.write_text(json.dumps({"format": FORMAT, "kind": MARK, "id": folder_id}) + "\n")
+        marker.write_text(json.dumps({"format": WHOLE, "kind": MARK, "id": folder_id}) + "\n")
         _replace_from_part(marker, path / FOLDER_FILE)
         (path / ITEMS).mkdir(exist_ok=True)
         folder = cls(path, folder_id)
@@ -257,9 +326,29 @@ class Folder:
         sid = os.urandom(8).hex()
         snap = directory / f"{sid}{_SNAP}"
         part = directory / f"{sid}{_SNAP}.part"
-        crypt.encrypt_tar(part, passphrase, fill)
-        size, sha = _digest(part)
-        _replace_from_part(part, snap)
+        listing_file = directory / f"{sid}{_LIST}"
+        base = _Base(self, kind, item, parent)
+        try:
+            written = pieces.write(part, sid, passphrase, fill, base.listing)
+            size, sha = _digest(part) if written.pack else (0, "")
+            described = None
+            if written.listing is not None:
+                self._allow_pieces()
+                lpart = directory / f"{sid}{_LIST}.part"
+                pieces.write_listing(lpart, passphrase, written.listing)
+                described = {
+                    "list": list(_digest(lpart)),
+                    "needs": {p: base.packs[p] for p in written.listing.packs if p != sid},
+                    "full": sum(f["size"] for f in written.listing.files),
+                    "chain": base.chain + 1 if set(written.listing.packs) - {sid} else 0,
+                }
+                _replace_from_part(lpart, listing_file)
+            if written.pack:
+                _replace_from_part(part, snap)
+        except BaseException:
+            for leftover in (part, directory / f"{sid}{_LIST}.part", listing_file, snap):
+                leftover.unlink(missing_ok=True)
+            raise
         meta = Meta(
             id=sid,
             kind=kind,
@@ -276,16 +365,30 @@ class Folder:
             version=version,
             extra=extra or {},
             aside=aside,
+            format=WHOLE if described is None else FORMAT,
+            pieces=described,
         )
         mpart = directory / f"{sid}{_META}.part"
         try:
             crypt.encrypt_bytes(meta.to_json(), mpart, passphrase)
         except BaseException:
             snap.unlink(missing_ok=True)
+            listing_file.unlink(missing_ok=True)
             raise
         _replace_from_part(mpart, directory / f"{sid}{_META}")
         self._cache_put(meta)
         return meta
+
+    def _allow_pieces(self) -> None:
+        """The folder's first snapshot in pieces: from now on an app that cannot read
+        them says so, instead of taking one for damaged."""
+        marker = self.path / FOLDER_FILE
+        info = json.loads(marker.read_text())
+        if int(info.get("format", 0)) >= FORMAT:
+            return
+        part = self.path / (FOLDER_FILE + ".part")
+        part.write_text(json.dumps(info | {"format": FORMAT}) + "\n")
+        _replace_from_part(part, marker)
 
     # ------------------------------------------------------------------ read
     def _cache_get(self, sid: str) -> Meta | None:
@@ -362,34 +465,90 @@ class Folder:
             found = [m for m in found if m.item == item]
         return sorted(found, key=lambda m: (m.created, m.id), reverse=True)
 
+    def _parts(self, meta: Meta) -> list[tuple[Path, int, str]]:
+        """Every file the snapshot consists of: (file, size, sha256)."""
+        directory = self.item_dir(meta.kind, meta.item)
+        out = [(self.snap_file(meta), meta.size, meta.sha256)] if meta.sha256 else []
+        if meta.pieces is not None:
+            out.append((directory / f"{meta.id}{_LIST}", *meta.pieces["list"]))
+            out += [(directory / f"{p}{_SNAP}", *of) for p, of in meta.pieces["needs"].items()]
+        return out
+
     def ready(self, meta: Meta) -> bool:
         """Its data is here and as large as it should be (a sync client may still be
         bringing it)."""
-        snap = self.snap_file(meta)
         try:
-            return snap.stat().st_size == meta.size
+            return all(path.stat().st_size == size for path, size, _sha in self._parts(meta))
         except OSError:
             return False
 
     def extract(self, meta: Meta, dest: Path) -> None:
-        """Unpack a snapshot into `dest`, after checking it is the file the meta
-        describes."""
+        """Unpack a snapshot into `dest`, after checking its files are the ones the
+        meta describes."""
         if not self.ready(meta):
             raise NotReady(
                 f"the snapshot of {meta.name} from {meta.device} has not fully arrived yet; "
                 "wait for the sync to finish"
             )
-        snap = self.snap_file(meta)
-        size, sha = _digest(snap)
-        if size != meta.size or not hmac.compare_digest(sha, meta.sha256):
-            raise SnapshotError(f"the snapshot of {meta.name} from {meta.device} is damaged")
-        crypt.decrypt_tar(snap, self._pass(), dest)
+        damaged = SnapshotError(f"the snapshot of {meta.name} from {meta.device} is damaged")
+        for path, size, sha in self._parts(meta):
+            if not _intact(path, size, sha):
+                raise damaged
+        if meta.pieces is None:
+            crypt.decrypt_tar(self.snap_file(meta), self._pass(), dest)
+            return
+        directory = self.item_dir(meta.kind, meta.item)
+        listing = pieces.read_listing(directory / f"{meta.id}{_LIST}", self._pass())
+        if set(listing.packs) != set(meta.pieces["needs"]) | ({meta.id} if meta.sha256 else set()):
+            raise damaged
+        packs = {p: directory / f"{p}{_SNAP}" for p in listing.packs}
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        # beside `dest`: the packs are as large as what is restored, and as private
+        with tempfile.TemporaryDirectory(prefix=".packs-", dir=dest.parent) as scratch:
+            pieces.extract(listing, packs, self._pass(), dest, Path(scratch))
 
     # ---------------------------------------------------------------- remove
     def remove(self, meta: Meta) -> None:
         self.meta_file(meta).unlink(missing_ok=True)  # the meta first: no half snapshot
-        self.snap_file(meta).unlink(missing_ok=True)
+        if meta.pieces is None:
+            self.snap_file(meta).unlink(missing_ok=True)
+        else:  # its pack may be what later snapshots build on: _drop_loose
+            (self.item_dir(meta.kind, meta.item) / f"{meta.id}{_LIST}").unlink(missing_ok=True)
         self._cache_drop(meta.id)
+
+    def _drop_loose(self, kind: str, item: str) -> None:
+        """Delete the packs no snapshot of the item needs, once this device has seen them
+        unneeded for LOOSE_DAYS. By this device's own clock and notes: what another one
+        wrote about time does not matter."""
+        directory = self.item_dir(kind, item)
+        noted = self._cache_dir() / "loose" / f"{directory.name}.json"
+        before = len(self.unreadable)
+        metas = self.metas(kind, item)
+        if len(self.unreadable) > before:
+            return  # a snapshot that cannot be read may need any of them
+        needed = {m.id for m in metas} | {
+            p for m in metas if m.pieces is not None for p in m.pieces["needs"]
+        }
+        loose = {
+            entry.name[: -len(_SNAP)]
+            for entry in directory.glob(f"*{_SNAP}")
+            if _SID.match(entry.name[: -len(_SNAP)])
+        } - needed
+        try:
+            seen = {s: float(at) for s, at in json.loads(noted.read_text()).items()}
+        except (OSError, ValueError, AttributeError, TypeError):
+            seen = {}
+        now = time.time()
+        seen = {s: min(seen.get(s, now), now) for s in loose}
+        for sid in [s for s, at in seen.items() if now - at > LOOSE_DAYS * 86400]:
+            (directory / f"{sid}{_SNAP}").unlink(missing_ok=True)
+            del seen[sid]
+        with contextlib.suppress(OSError):
+            if seen:
+                noted.parent.mkdir(parents=True, exist_ok=True)
+                noted.write_text(json.dumps(seen))
+            else:
+                noted.unlink(missing_ok=True)
 
     def prune(self, kind: str, item: str, keep: int, protect: tuple[str, ...] = ()) -> list[Meta]:
         """Delete all but `keep` snapshots of an item. These always stay, also when
@@ -411,6 +570,7 @@ class Folder:
         old = [m for m in metas if m.id not in keepers]
         for meta in old:
             self.remove(meta)
+        self._drop_loose(kind, item)
         return old
 
     def forget(self, kind: str, item: str) -> int:

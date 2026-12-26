@@ -900,7 +900,7 @@ class Window(Adw.ApplicationWindow):
                     for x in (
                         what,
                         f"from {head.device}, {snapshots.when_text(head.created)}",
-                        snapshots.size_text(head.size),
+                        snapshots.size_text(head.total),
                     )
                     if x
                 )

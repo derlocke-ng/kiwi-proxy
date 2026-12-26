@@ -266,7 +266,7 @@ def take_all() -> str:
         else:
             meta = take_module(item)
             modules_taken += 1
-        size += meta.size
+        size += meta.sent
     from . import size_text
 
     bits = []

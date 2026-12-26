@@ -430,7 +430,7 @@ class HistoryDialog(Adw.Dialog):
         current = base if self.here else None
         newest = rel.head.id if rel.head else None
         for meta in metas:
-            bits = [meta.device, snapshots.size_text(meta.size)]
+            bits = [meta.device, snapshots.size_text(meta.sent)]
             if meta.id == newest and meta.id != current and self.here:
                 bits.append("newest")
             if meta.id == current:
