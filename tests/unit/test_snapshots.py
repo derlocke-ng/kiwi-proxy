@@ -199,7 +199,7 @@ def test_metas_are_cached_and_read_back_on_a_new_device(tmp_path, monkeypatch):
     cat = snapshots.catalog(("exit",))
     assert sorted(m[0].name for m in cat.values()) == ["exit0", "exit1", "exit2", "exit3"]
     assert {m[0].device for m in cat.values()} == {"lime"}
-    cache = Path(os.environ["XDG_CACHE_HOME"]) / "kiwi-proxy" / "snapshot-meta"
+    cache = Path(os.environ["XDG_CACHE_HOME"]) / "kiwi-proxy" / "snapshot-meta-2"
     assert len(list(cache.rglob("*.json"))) == 4
 
 

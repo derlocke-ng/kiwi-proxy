@@ -4,13 +4,14 @@ The archive an app makes is taken apart: every file in it is cut into pieces of
 ``PIECE`` bytes at fixed offsets (a database changes some of its pages in place, so
 its other pieces stay the same). A snapshot is then
 
-    <sid>.snap.gpg   its *pack*: the pieces no pack it can build on has yet, one after
+    <sid>.pack.gpg   its *pack*: the pieces no pack it can build on has yet, one after
                      the other
     <sid>.list.gpg   its *list*: every file with its mode, time and pieces, and where
                      each piece lies: which pack, at which offset
 
-and it needs the packs of earlier snapshots of the same item for the rest. Those stay
-in the folder for as long as a snapshot needs them. Files are still never changed.
+and it needs the packs of earlier snapshots of the same item by the same device for the
+rest. Those stay in the folder for as long as a snapshot needs them. Files are still never
+changed.
 
 What a restore gets is an ordinary tar stream again, put together from the list and the
 packs, so an app sees no difference, and unpacking follows the same rules.
@@ -61,12 +62,13 @@ class Listing:
             out[pack] += length
         return out
 
-    def to_json(self) -> bytes:
+    def to_json(self, sid: str) -> bytes:
         packs = list(self.packs)
         number = {pack: i for i, pack in enumerate(packs)}
         place = {piece: i for i, piece in enumerate(self.where)}
         return json.dumps(
             {
+                "id": sid,
                 "packs": [[pack, self.packs[pack]] for pack in packs],
                 "pieces": [[h, number[p], at, n] for h, (p, at, n) in self.where.items()],
                 "files": [f | {"pieces": [place[h] for h in f["pieces"]]} for f in self.files],
@@ -75,8 +77,10 @@ class Listing:
         ).encode()
 
     @classmethod
-    def from_json(cls, data: bytes) -> Listing:
+    def from_json(cls, data: bytes, sid: str) -> Listing:
         doc = json.loads(data)
+        if doc["id"] != sid:
+            raise ValueError("it is another snapshot's")
         packs = {pack: size for pack, size in doc["packs"]}
         names = list(packs)
         pieces = [(h, (names[p], at, n)) for h, p, at, n in doc["pieces"]]
@@ -182,6 +186,7 @@ def write(
             source = io.BufferedReader(_Rejoined(ahead, stream), crypt.CHUNK)
             with tarfile.open(fileobj=source, mode="r|") as tar:
                 for member in tar:
+                    tar.members = []  # else it remembers every file
                     pieces = []
                     data = tar.extractfile(member) if member.isreg() else None
                     while data is not None and (piece := data.read(PIECE)):
@@ -230,22 +235,25 @@ def extract(
     opened: dict[str, BinaryIO] = {}
     try:
         for pack in listing.packs:
-            plain = scratch / pack
-            with plain.open("wb") as out:
+            plain = opened[pack] = (scratch / pack).open("w+b")
+            (scratch / pack).unlink()  # only this process has it: nothing stays after a crash
 
-                def copy(fh: BinaryIO, out=out) -> None:
-                    while data := fh.read(crypt.CHUNK):
-                        out.write(data)
+            def copy(fh: BinaryIO, out=plain) -> None:
+                while data := fh.read(crypt.CHUNK):
+                    out.write(data)
 
-                crypt.decrypt_stream(packs[pack], passphrase, copy)
-            opened[pack] = plain.open("rb")
+            crypt.decrypt_stream(packs[pack], passphrase, copy)
+            if plain.tell() != listing.packs[pack]:
+                raise SnapshotError("a pack is not as long as the list says")
 
         def pieces(entry: dict) -> Iterator[bytes]:
+            if sum(listing.where[h][2] for h in entry["pieces"]) != entry["size"]:
+                raise SnapshotError(f"the pieces of {entry['name']} are not all of it")
             for h in entry["pieces"]:
                 pack, offset, length = listing.where[h]
                 opened[pack].seek(offset)
                 data = opened[pack].read(length)
-                if hashlib.sha256(data).hexdigest() != h:
+                if len(data) != length or hashlib.sha256(data).hexdigest() != h:
                     raise SnapshotError(f"a piece of {entry['name']} is damaged")
                 yield data
 
@@ -257,6 +265,7 @@ def extract(
                         setattr(info, name, entry[name])
                     info.type = entry["type"].encode("ascii")
                     info.size = entry["size"]
+                    tar.members = []
                     tar.addfile(info, io.BufferedReader(_Pieces(pieces(entry))))
 
             crypt.write_tar(fh, fill)
@@ -294,7 +303,8 @@ class _Pieces(io.RawIOBase):
         return n
 
 
-def read_listing(path: Path, passphrase: str) -> Listing:
+def read_listing(path: Path, passphrase: str, sid: str) -> Listing:
+    """The list of snapshot `sid`; one of another snapshot under its name is refused."""
     got = bytearray()
 
     def take(fh: BinaryIO) -> None:
@@ -303,11 +313,11 @@ def read_listing(path: Path, passphrase: str) -> Listing:
 
     crypt.decrypt_stream(path, passphrase, take)
     try:
-        return Listing.from_json(bytes(got))
+        return Listing.from_json(bytes(got), sid)
     except (ValueError, KeyError, IndexError, TypeError) as exc:
         raise SnapshotError(f"{path.name} is not a list of a snapshot's pieces: {exc}") from exc
 
 
-def write_listing(path: Path, passphrase: str, listing: Listing) -> None:
-    data = listing.to_json()
+def write_listing(path: Path, passphrase: str, listing: Listing, sid: str) -> None:
+    data = listing.to_json(sid)
     crypt.encrypt_stream(path, passphrase, lambda fh: fh.write(data))

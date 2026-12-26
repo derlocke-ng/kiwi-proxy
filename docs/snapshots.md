@@ -111,7 +111,8 @@ kiwi-snapshots/
   check.gpg                     proves a passphrase is the right one
   items/<key>/<id>.meta.gpg     what the snapshot is: name, device, time, lineage
   items/<key>/<id>.snap.gpg     the data
-  items/<key>/<id>.list.gpg     of a big one: its files, and where their pieces lie
+  items/<key>/<id>.pack.gpg     with "Send only what changed": the pieces that are new
+  items/<key>/<id>.list.gpg     and the snapshot's files, with where their pieces lie
   items/<key>/inuse-<device>.gpg   "in use on lime" (profiles and boxes)
 ```
 
@@ -145,12 +146,15 @@ boxes until you update it: they say that the folder was made by a newer version.
 lost, and the older version changes nothing in the folder.
 
 - The files of an item bigger than 4 MB are cut into pieces of 64 kB. A snapshot writes the
-  pieces that no earlier snapshot of the item has, and a list of all its files. The first
-  one is as big as before. A browser profile of 614 MB then took 2 to 13 MB for each snapshot
-  after that.
-- The data of an older snapshot stays while a newer one needs it, and for 14 days after.
-  When most of it is no longer used, or after 100 snapshots in a row, a full copy is written
-  again.
+  pieces that this device's earlier snapshots of the item do not have, and a list of all its
+  files. **The first one of each device is as big as before.** A browser profile of 614 MB
+  then took 2 to 13 MB for each snapshot after that.
+- Each device builds only on what it wrote itself, and deletes only that. So nothing a
+  device still needs can be deleted by another one, however long it was offline. The folder
+  holds the full data once for each device that uses the item.
+- The data of an older snapshot stays while a newer one needs it. When most of it is no
+  longer used, or after 100 snapshots in a row, a full copy is written again.
+- Each device's newest snapshot in pieces is always kept, beyond "Keep per item".
 - A file that is damaged or gone is never built on: the next snapshot writes its pieces
   again. Snapshots that share a damaged file cannot be restored, and say so.
 - When you turn it off, new snapshots are whole again. Once no snapshot in pieces is left,
@@ -174,20 +178,23 @@ gpg -d FILE.snap.gpg | zstd -d | tar -x
 (`kiwi-proxy snapshot history NAME` says which file is which; the meta files are
 JSON, `gpg -d FILE.meta.gpg`.)
 
-When there is a `.list.gpg` beside it, the snapshot is in pieces. Decrypt the list, and
-every `.snap.gpg` in the same folder, into one place (`gpg -d ID.snap.gpg | zstd -d >
-ID.snap`, the same for `ID.list`). This script then makes a tar archive of it:
+When there is a `.list.gpg` instead, the snapshot is in pieces. Decrypt the list, and
+every `.pack.gpg` in the same folder, into one place (`gpg -d ID.pack.gpg | zstd -d >
+ID.pack`, the same for `ID.list`). This script then makes a tar archive of it:
 
 ```python
 # open-pieces.py: python3 open-pieces.py ID out.tar
-import io, json, sys, tarfile
+import hashlib, io, json, sys, tarfile
 
 doc = json.load(open(sys.argv[1] + ".list"))
 def piece(n):
-    _sha256, pack, offset, length = doc["pieces"][n]
-    with open(doc["packs"][pack][0] + ".snap", "rb") as f:
+    sha256, pack, offset, length = doc["pieces"][n]
+    with open(doc["packs"][pack][0] + ".pack", "rb") as f:
         f.seek(offset)
-        return f.read(length)
+        data = f.read(length)
+    if hashlib.sha256(data).hexdigest() != sha256:
+        sys.exit(f"{f.name} is damaged, or not the right one")
+    return data
 with tarfile.open(sys.argv[2], "w") as tar:
     for file in doc["files"]:
         info = tarfile.TarInfo(file["name"])

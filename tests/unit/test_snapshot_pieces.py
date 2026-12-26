@@ -3,6 +3,7 @@ the same on another device; late, damaged and deleted files harm nothing."""
 
 from __future__ import annotations
 
+import datetime as dt
 import json
 import os
 import random
@@ -10,7 +11,6 @@ import re
 import subprocess
 import sys
 import tarfile
-import time
 from pathlib import Path
 
 import pytest
@@ -77,6 +77,10 @@ def bring(sid: str, to: Path, *, here: bool = False) -> Path:
     return to
 
 
+def pack_of(meta) -> Path:
+    return snapshots.folder().item_dir(*ITEM) / f"{meta.id}.pack.gpg"
+
+
 def change(home: Path, seed: int, where: int = 2 * MB) -> None:
     with (home / "places.sqlite").open("r+b") as fh:  # some pages of a database, in place
         fh.seek(where)
@@ -115,21 +119,28 @@ def test_a_second_snapshot_writes_only_what_changed_and_comes_back_the_same(pc, 
     assert snapshots.relation(*ITEM, here=False).state == "not_here"
     assert tree(bring(second.id, tmp_path / "there")) == before
     assert not (tmp_path / "there" / "storage" / "3.bin").exists()
-    # and titan builds on what lime wrote
+    # titan writes all of it once, and only what changed from then on
     change(tmp_path / "there", 8, MB)
+    whole = take(tmp_path / "there")
+    assert whole.size > 5 * MB and whole.pieces["needs"] == {}
+    change(tmp_path / "there", 9, MB)
     third = take(tmp_path / "there")
-    assert third.size < 200_000 and first.id in third.pieces["needs"]
+    assert third.size < 200_000 and set(third.pieces["needs"]) == {whole.id}
     assert snapshots.relation(*ITEM, here=True).state == "same"
     pc("lime")
     assert snapshots.relation(*ITEM, here=True).state == "folder_newer"
     assert tree(bring(third.id, tmp_path / "back", here=True)) == tree(tmp_path / "there")
+    # back on lime: its own pieces still count, however many snapshots titan took
+    change(tmp_path / "back", 10, 3 * MB)
+    fourth = take(tmp_path / "back")
+    assert fourth.size < 300_000 and set(fourth.pieces["needs"]) <= {first.id, second.id}
 
 
 def test_nothing_new_writes_no_pack(pc, tmp_path):
     home = a_profile(tmp_path)
     take(home)
     again = take(home)
-    assert again.size == 0 and len(files("snap")) == 1 and len(files("list")) == 2
+    assert again.size == 0 and len(files("pack")) == 1 and len(files("list")) == 2
     assert tree(bring(again.id, tmp_path / "there", here=True)) == tree(home)
 
 
@@ -196,8 +207,8 @@ def test_one_that_has_not_arrived_cannot_be_restored(pc, tmp_path, late):
     d = f.item_dir(*ITEM)
     path = {
         "list": d / f"{second.id}.list.gpg",
-        "first pack": d / f"{first.id}.snap.gpg",
-        "own pack": d / f"{second.id}.snap.gpg",
+        "first pack": d / f"{first.id}.pack.gpg",
+        "own pack": d / f"{second.id}.pack.gpg",
     }[late]
     away = tmp_path / "away"
     path.rename(away)
@@ -212,7 +223,7 @@ def test_one_that_has_not_arrived_cannot_be_restored(pc, tmp_path, late):
 def test_a_damaged_pack_is_refused_and_the_next_snapshot_does_not_lean_on_it(pc, tmp_path):
     home = a_profile(tmp_path)
     first = take(home)
-    pack = snapshots.folder().snap_file(first)
+    pack = pack_of(first)
     data = bytearray(pack.read_bytes())
     data[len(data) // 2] ^= 1  # the size stays
     pack.write_bytes(data)
@@ -225,50 +236,261 @@ def test_a_damaged_pack_is_refused_and_the_next_snapshot_does_not_lean_on_it(pc,
     assert tree(bring(second.id, tmp_path / "there")) == tree(home)
 
 
-def test_packs_stay_while_needed_and_go_two_weeks_after(pc, tmp_path, monkeypatch):
-    snapshots.save_settings(snapshots.load_settings().model_copy(update={"keep": 1}))
+def keep(number: int) -> None:
+    snapshots.save_settings(snapshots.load_settings().model_copy(update={"keep": number}))
+
+
+def test_packs_stay_while_needed_and_go_after(pc, tmp_path):
+    keep(1)
     home = a_profile(tmp_path)
     first = take(home)
     change(home, 7)
     second = take(home)
     assert len(files("meta")) == len(files("list")) == 1, "the first snapshot is gone"
-    assert len(files("snap")) == 2, "its pack is not: the second needs it"
+    assert files("pack") == {pack_of(first), pack_of(second)}, "its pack is not: it is needed"
+    strange = snapshots.folder().item_dir(*ITEM) / f"{'ab' * 8}.meta.gpg"
+    strange.write_bytes(b"cannot be read here")
     (home / "places.sqlite").write_bytes(noise(5 * MB, 99))  # nothing of it is left
     third = take(home)
-    assert set(third.pieces["needs"]) <= {second.id, first.id}
-    assert tree(bring(third.id, tmp_path / "there", here=True)) == tree(home)
     unneeded = {first.id, second.id} - set(third.pieces["needs"])
-    assert unneeded
-    d = snapshots.folder().item_dir(*ITEM)
-    assert all((d / f"{s}.snap.gpg").exists() for s in unneeded), "another device may need it"
-    now = time.time
-    monkeypatch.setattr(FOLDER_MODULE.time, "time", lambda: now() + 13 * 86400)
-    snapshots.folder().prune(*ITEM, 1)
-    assert all((d / f"{s}.snap.gpg").exists() for s in unneeded)
-    monkeypatch.setattr(FOLDER_MODULE.time, "time", lambda: now() + 15 * 86400)
-    strange = d / f"{'ab' * 8}.meta.gpg"
-    strange.write_bytes(b"cannot be read here")
-    snapshots.folder().prune(*ITEM, 1)
-    assert all((d / f"{s}.snap.gpg").exists() for s in unneeded), "it may need them"
+    assert unneeded and pack_of(first).exists(), "what cannot be read may need it"
     strange.unlink()
     snapshots.folder().prune(*ITEM, 1)
-    assert not any((d / f"{s}.snap.gpg").exists() for s in unneeded)
+    left = {f.name[:16] for f in files("pack")}
+    assert left == {third.id, *third.pieces["needs"]} and not left & unneeded
     assert tree(bring(third.id, tmp_path / "again", here=True)) == tree(home)
 
 
-def test_a_pack_lost_to_another_device_is_written_again(pc, tmp_path):
+def test_a_pack_that_is_gone_is_written_again(pc, tmp_path):
     home = a_profile(tmp_path)
     first = take(home)
     change(home, 7)
     second = take(home)
     assert snapshots.relation(*ITEM, here=True).state == "same"
-    snapshots.folder().snap_file(first).unlink()  # titan, long offline, deleted it
+    pack_of(first).unlink()  # somebody deleted it by hand
     assert not snapshots.folder().ready(second)
     assert snapshots.relation(*ITEM, here=True).state == "changed_here", "so the app takes one"
     third = snapshots.take(*ITEM, "work", fill_from(home))
     assert snapshots.folder().ready(third) and first.id not in third.pieces["needs"]
     pc("titan")
     assert tree(bring(third.id, tmp_path / "there")) == tree(home)
+
+
+def test_a_device_away_for_long_loses_nothing_to_the_others(tmp_path, monkeypatch):
+    """Two folders that are synced now and then, as with a real sync client: what one
+    device deleted goes on the other as well, whatever that one did meanwhile."""
+    known: dict[str, set[str]] = {}
+
+    def become(name: str) -> None:
+        device(tmp_path, monkeypatch, name)
+        snapshots.setup(tmp_path / f"folder-{name}", PASS, device_name=name)
+
+    def listed(root: Path) -> set[str]:
+        return {str(p.relative_to(root)) for p in root.rglob("*") if p.is_file()}
+
+    def sync(*names: str) -> None:
+        roots = [tmp_path / f"folder-{n}" for n in names]
+        before = known.get("all", set())
+        now = [listed(r) if r.exists() else before for r in roots]
+        gone = {f for f in before if any(f not in n for n in now)}
+        everything = set().union(*now) - gone
+        for root, had in zip(roots, now, strict=True):
+            for f in had & gone:
+                (root / f).unlink(missing_ok=True)
+            for f in everything - had:
+                source = next(r for r, n in zip(roots, now, strict=True) if f in n)
+                (root / f).parent.mkdir(parents=True, exist_ok=True)
+                (root / f).write_bytes((source / f).read_bytes())
+        known["all"] = everything
+
+    become("lime")
+    snapshots.set_pieces(True)
+    keep(1)
+    home = a_profile(tmp_path)
+    first = take(home)
+    sync("lime", "titan")
+    become("titan")
+    keep(1)
+    there = bring(first.id, tmp_path / "there")
+    # titan is away. lime goes on until nothing of the old database is left
+    become("lime")
+    for seed in range(5):
+        (home / "places.sqlite").write_bytes(noise(5 * MB, 50 + seed))
+        take(home)
+    # titan, away, goes on from the copy it has
+    become("titan")
+    change(there, 33)
+    assert snapshots.folder().ready(take(there))
+    change(there, 35)
+    away = take(there)
+    assert away.size < 200_000
+    was = tree(there)
+    sync("lime", "titan")
+    for name in ("lime", "titan"):
+        become(name)
+        assert snapshots.folder().ready(away), f"on {name}"
+        assert tree(bring(away.id, tmp_path / f"got-{name}", here=True)) == was
+    become("lime")  # and lime, going on, still leaves titan's alone
+    keep(1)
+    for seed in range(3):
+        change(home, 70 + seed)
+        take(home)
+    sync("lime", "titan")
+    become("titan")
+    change(there, 34)
+    snapshots.mark_changed(*ITEM)
+    assert snapshots.folder().ready(snapshots.take(*ITEM, "work", fill_from(there)))
+
+
+def test_a_pack_that_goes_while_a_snapshot_is_written(pc, tmp_path):
+    """A sync client can delete a file at any moment; what is reported as taken is whole."""
+    home = a_profile(tmp_path)
+    first = take(home)
+    change(home, 7)
+    calls = []
+
+    def fill(tar: tarfile.TarFile) -> None:
+        calls.append(1)
+        tar.add(home, arcname="home")
+        pack_of(first).unlink(missing_ok=True)  # after it was found good
+
+    second = snapshots.take(*ITEM, "work", fill)
+    assert len(calls) == 2 and snapshots.folder().ready(second)
+    assert first.id not in second.pieces["needs"]
+    assert tree(bring(second.id, tmp_path / "there", here=True)) == tree(home)
+
+
+def test_the_undo_copy_is_the_last_one_taken_whatever_the_clock_said(pc, tmp_path, monkeypatch):
+    home = a_profile(tmp_path)
+    now = FOLDER_MODULE._now
+    monkeypatch.setattr(FOLDER_MODULE, "_now", lambda: now() + dt.timedelta(days=400))
+    early = take(home, aside=True)  # the clock was wrong
+    monkeypatch.setattr(FOLDER_MODULE, "_now", now)
+    change(home, 7)
+    undo = take(home, aside=True)
+    take(home)
+    snapshots.folder().prune(*ITEM, 1)
+    left = {m.id for m in snapshots.history(*ITEM)}
+    assert undo.id in left and early.id not in left
+
+
+def test_a_version_before_pieces_takes_no_pack_for_a_snapshot(pc, tmp_path):
+    """It may meet the files before the folder's new format, or have the folder open: it
+    deletes `<id>.snap.gpg` with a snapshot. No pack is called that."""
+    take(a_profile(tmp_path))
+    assert not files("snap") and files("pack") and files("list")
+
+
+def test_the_folders_format_follows_what_is_in_it(pc, tmp_path):
+    """Turned off on one device while another, away, still wrote in pieces."""
+    marker = tmp_path / "shared" / "folder.json"
+    says = lambda: json.loads(marker.read_text())  # noqa: E731
+    home = a_profile(tmp_path)
+    keep(1)
+    snapshots.set_pieces(False)
+    take(home)
+    assert says()["format"] == 1
+    pc("titan")
+    away = snapshots.folder()
+    away.in_pieces = True  # what it still believed
+    meta = away.write(
+        kind=ITEM[0],
+        item=ITEM[1],
+        name="work",
+        device="titan",
+        device_id=snapshots.load_settings().device_id,
+        parent=None,
+        ancestors=[],
+        app="x",
+        version="1",
+        fill=fill_from(home),
+    )
+    assert says()["format"] == 2 and not snapshots.status().in_pieces
+    # the sync client let the other device's folder.json win
+    marker.write_text(json.dumps(says() | {"format": 1}))
+    pc("lime")
+    change(home, 3)
+    take(home)
+    assert says()["format"] == 2 and snapshots.folder().ready(meta)
+
+
+def test_what_an_older_version_kept_of_a_snapshot_is_not_used(pc, tmp_path):
+    meta = take(a_profile(tmp_path))
+    f = snapshots.folder()
+    d = json.loads(meta.to_json())
+    del d["pieces"], d["format"], d["seq"]
+    old = FOLDER_MODULE.paths.cache_dir() / "snapshot-meta" / f.id / f"{meta.id}.json"
+    old.parent.mkdir(parents=True)
+    old.write_text(json.dumps(d))
+    for kept in f._cache_dir().glob("*.json"):
+        kept.unlink()
+    assert snapshots.history(*ITEM)[0].pieces is not None and f.ready(snapshots.history(*ITEM)[0])
+    Folder.forget_unlocked()
+    snapshots.folder()
+    assert not old.exists(), "nor left lying around"
+
+
+def test_a_lost_file_is_noticed_by_the_window_too(pc, tmp_path):
+    meta = take(a_profile(tmp_path))
+    pack_of(meta).unlink()
+    f = snapshots.folder()
+    rel = snapshots.relation(*ITEM, here=True, metas=f.metas(*ITEM), folder_id=f.id)
+    assert rel.state == snapshots.relation(*ITEM, here=True).state == "changed_here"
+
+
+def test_a_list_of_another_snapshot_is_refused(pc, tmp_path, monkeypatch):
+    home = a_profile(tmp_path)
+    take(home)
+    one = take(home)
+    (home / "empty").rename(home / "still-empty")
+    two = take(home)
+    d = snapshots.folder().item_dir(*ITEM)
+    real = pieces.read_listing
+
+    def swapped(path, passphrase, *sid):  # replaced after it was checked
+        return real(d / f"{two.id}.list.gpg", passphrase, *sid)
+
+    monkeypatch.setattr(pieces, "read_listing", swapped)
+    with pytest.raises(snapshots.SnapshotError):
+        bring(one.id, tmp_path / "there", here=True)
+    assert not (tmp_path / "there").exists()
+
+
+def test_a_list_that_does_not_add_up_is_refused(pc, tmp_path, monkeypatch):
+    meta = take(a_profile(tmp_path))
+    real = pieces.read_listing
+
+    def shorter(*args):
+        listing = real(*args)
+        next(f for f in listing.files if f["name"].endswith("places.sqlite"))["size"] -= 3
+        return listing
+
+    monkeypatch.setattr(pieces, "read_listing", shorter)
+    with pytest.raises(snapshots.SnapshotError, match="not all of it"):
+        bring(meta.id, tmp_path / "there", here=True)
+
+
+def test_a_write_that_is_cut_off_at_the_end_leaves_nothing(pc, tmp_path, monkeypatch):
+    home = a_profile(tmp_path)
+    real = FOLDER_MODULE._replace_from_part
+    for ending in (".pack.gpg", ".list.gpg", ".meta.gpg"):
+
+        def replace(part, final, ending=ending):
+            if final.name.endswith(ending):
+                raise OSError("no space left on device")
+            real(part, final)
+
+        monkeypatch.setattr(FOLDER_MODULE, "_replace_from_part", replace)
+        with pytest.raises(OSError, match="no space"):
+            take(home)
+        assert list(snapshots.folder().item_dir(*ITEM).iterdir()) == []
+    monkeypatch.setattr(FOLDER_MODULE, "_replace_from_part", real)
+    # the power went between two of the files: what is there without a snapshot goes later
+    meta = take(home)
+    snapshots.folder().meta_file(meta).unlink()
+    take(home)
+    assert not pack_of(meta).exists() or meta.id in take(home).pieces["needs"]
+    assert len(files("list")) == len(files("meta"))
 
 
 def test_a_folder_that_is_still_arriving_is_not_taken_for_a_strange_one(pc, tmp_path):
@@ -354,7 +576,7 @@ def test_one_in_pieces_opens_by_hand_as_the_docs_say(pc, tmp_path):
     (tmp_path / "open-pieces.py").write_text(script[1])
     d = snapshots.folder().item_dir(*ITEM)
     for f in d.glob("*.gpg"):  # what `gpg -d FILE | zstd -d` gives
-        if f.name.endswith((".list.gpg", ".snap.gpg")):
+        if f.name.endswith((".list.gpg", ".pack.gpg")):
             with (tmp_path / f.name.removesuffix(".gpg")).open("wb") as out:
 
                 def copy(fh, out=out) -> None:
@@ -367,3 +589,12 @@ def test_one_in_pieces_opens_by_hand_as_the_docs_say(pc, tmp_path):
     with tarfile.open(tmp_path / "out.tar") as tar:
         got = tar.extractfile("home/places.sqlite").read()
     assert got == (home / "places.sqlite").read_bytes()
+    pack = tmp_path / f"{meta.id}.pack"
+    pack.write_bytes(bytes(len(pack.read_bytes())))  # a wrong one under that name
+    again = subprocess.run(
+        [sys.executable, tmp_path / "open-pieces.py", meta.id, "bad.tar"],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+    )
+    assert again.returncode != 0 and "damaged" in again.stderr

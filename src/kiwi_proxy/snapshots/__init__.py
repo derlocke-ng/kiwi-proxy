@@ -510,7 +510,6 @@ def relation(
 ) -> Relation:
     """Compare this device's copy with the folder. `metas` (newest first) and
     `folder_id` save a folder read when the caller has them."""
-    opened = None
     if metas is None or folder_id is None:
         opened = folder()
         metas, folder_id = opened.metas(kind, item), opened.id
@@ -535,13 +534,21 @@ def relation(
     if head.id == st.base:
         # A file of it is gone (deleted, or by another device that did not know of it):
         # this device still has the copy, so the next snapshot is due.
-        lost = opened is not None and head.pieces is not None and not opened.ready(head)
-        return Relation("changed_here" if st.changed or lost else "same", head, heads)
+        return Relation("changed_here" if st.changed or _lost(head) else "same", head, heads)
     if st.base in head.ancestors:
         return Relation("diverged" if st.changed else "folder_newer", head, heads)
     if head.id in st.ancestors:
         return Relation("changed_here", head, heads)  # ours is newer, the folder lost it
     return Relation("diverged", head, heads)
+
+
+def _lost(head: Meta) -> bool:
+    if head.pieces is None:
+        return False
+    try:
+        return not folder().ready(head)
+    except SnapshotError:
+        return False
 
 
 # --------------------------------------------------------------- restore
