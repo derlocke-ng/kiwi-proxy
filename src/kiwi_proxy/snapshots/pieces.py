@@ -160,11 +160,14 @@ def write(
     sid: str,
     passphrase: str,
     fill: Callable[[tarfile.TarFile], None],
-    base: Callable[[], Listing | None],
+    base: Callable[[], Listing | None] | None,
 ) -> Written:
-    """Write the archive `fill` makes into `pack`: whole when it is small, else the
-    pieces `base` does not have (it is asked only then; its packs are those that may be
-    built on)."""
+    """Write the archive `fill` makes into `pack`: whole when it is small or without a
+    `base`, else the pieces `base` does not have (it is asked only then; its packs are
+    those that may be built on)."""
+    if base is None:
+        crypt.encrypt_tar(pack, passphrase, fill)
+        return Written(None)
     with _fed(lambda fh: crypt.write_tar(fh, fill)) as stream:
         ahead = _read_up_to(stream, SMALL + 1)
         if len(ahead) <= SMALL:

@@ -219,8 +219,21 @@ class SnapshotsPage(Adw.PreferencesPage):
             "other devices. A snapshot appears in the folder only when it is complete.",
             app="kiwi-proxy",
         )
+        self.pieces_row = Adw.SwitchRow(
+            title="Send only what changed", subtitle="for every device that shares the folder"
+        )
+        explain(
+            self.pieces_row,
+            "A snapshot of a big profile or box then writes only the parts that are new, not "
+            "all of it again. Update Kiwi Proxy on all your devices first: one older than "
+            "0.35 does not start its profiles and boxes until it is updated. You can turn it "
+            "off again.",
+            app="kiwi-proxy",
+        )
+        self.pieces_row.connect("notify::active", self._on_pieces)
         where.add(self.folder_row)
         where.add(self.device_row)
+        where.add(self.pieces_row)
         self.add(where)
 
         self.automatic_row = Adw.SwitchRow(title="Snapshot automatically", subtitle=automatic_text)
@@ -287,8 +300,10 @@ class SnapshotsPage(Adw.PreferencesPage):
                 self.automatic_row.set_active(s.automatic)
                 self.ask_row.set_active(s.ask_older)
                 self.keep_row.set_value(s.keep)
+            self.pieces_row.set_active(st.in_pieces)
             for widget in (self.device_row, self.when, self.crypt):
                 widget.set_sensitive(s is not None)
+            self.pieces_row.set_sensitive(s is not None and st.folder_present and st.unlocked)
             if s is not None and st.unlocked:
                 self.lock_row.set_subtitle(f"Unlocked here, {KEYRING_NOTE}")
                 self.lock_button.set_label("Lock this device")
@@ -322,6 +337,34 @@ class SnapshotsPage(Adw.PreferencesPage):
 
     def _on_switch(self, row: Adw.SwitchRow, _pspec, attr: str) -> None:
         self._save(lambda s: setattr(s, attr, row.get_active()))
+
+    def _on_pieces(self, row: Adw.SwitchRow, _pspec) -> None:
+        if self._syncing:
+            return
+        on = row.get_active()
+
+        def change() -> None:
+            worker.run(
+                lambda: snapshots.set_pieces(on),
+                lambda _r: self.sync(),
+                lambda exc: (self.sync(), self.pieces_row.set_subtitle(f"not changed: {exc}")),
+            )
+
+        if not on:
+            change()
+            return
+        dialog = Adw.AlertDialog(
+            heading="Are all your devices updated?",
+            body="Every device that shares this folder needs Kiwi Proxy 0.35 or later. One "
+            "that is older does not start its profiles and boxes any more until you update "
+            "it. Nothing is lost.",
+        )
+        dialog.add_response("cancel", "Cancel")
+        dialog.add_response("on", "Turn On")
+        dialog.set_response_appearance("on", Adw.ResponseAppearance.SUGGESTED)
+        dialog.set_close_response("cancel")
+        dialog.connect("response", lambda _d, r: change() if r == "on" else self.sync())
+        dialog.present(self)
 
     def _on_keep(self, row: Adw.SpinRow, _pspec) -> None:
         self._save(lambda s: setattr(s, "keep", int(row.get_value())))

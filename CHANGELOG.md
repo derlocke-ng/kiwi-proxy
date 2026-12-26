@@ -2,14 +2,17 @@
 
 ## Unreleased
 
-- **Snapshots send only what changed.** A big item, such as a browser profile or a box, is
-  stored in pieces, and a snapshot writes only the pieces that are new. A LibreWolf profile of
+- **Snapshots can send only what changed.** Turn it on in Preferences, Snapshots, or with
+  `kiwi-proxy snapshot set --only-changes on`. A big item, such as a browser profile or a box,
+  is then stored in pieces, and a snapshot writes only the pieces that are new. A LibreWolf profile of
   614 MB sent 586 MB at every close; now it sends that once, then 2 to 13 MB. Kept snapshots
   share their pieces: three took about 1,750 MB, now about 620 MB. Items up to 4 MB are stored
   as before.
-- **Update Kiwi Proxy on every device that shares the folder.** With the first snapshot in
-  pieces, the folder's format becomes 2; an older Kiwi Proxy says so and leaves the folder
-  alone. Snapshots made before stay readable.
+- **Update Kiwi Proxy on every device that shares the folder before you turn it on.** The
+  folder becomes format 2 with it. A device with an older version changes nothing in it, but
+  does not start its profiles and boxes until it is updated.
+  Until then nothing changes. Snapshots made before stay readable, and it can be turned off.
+- A snapshot folder made by a newer version no longer keeps a profile or a box from starting.
 - Choosing a snapshot folder that has not fully arrived yet says so, not "is not empty".
 - A snapshot file that was damaged or deleted is noticed: the next snapshot writes its data
   again.

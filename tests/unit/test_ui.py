@@ -1025,3 +1025,30 @@ def test_an_edited_port_is_shown_and_copied_as_it_runs(monkeypatch):
     win._up = {}
     w.Window._on_copy_address(win, None, "e1")
     assert win.copied[-1] == "socks5h://127.0.0.1:1082", "down: the saved one"
+
+
+def test_sending_only_what_changed_asks_first_and_holds_for_the_folder(
+    snapshot_env, tmp_path, monkeypatch
+):
+    from kiwi_proxy import snapshots
+    from kiwi_proxy.ui.snapshots import SnapshotsPage
+
+    asked = []
+    monkeypatch.setattr(Adw.AlertDialog, "present", lambda self, _parent: asked.append(self))
+    snapshot_env("lime")
+    page = SnapshotsPage("x")
+    assert not page.pieces_row.get_sensitive(), "no folder yet"
+    snapshots.setup(tmp_path / "shared", PASSPHRASE, device_name="lime")
+    page.sync()
+    assert page.pieces_row.get_sensitive() and not page.pieces_row.get_active() and not asked
+    page.pieces_row.set_active(True)
+    assert "0.35" in asked[0].get_body() and not snapshots.status().in_pieces
+    asked[0].emit("response", "cancel")
+    assert not page.pieces_row.get_active() and len(asked) == 1
+    page.pieces_row.set_active(True)
+    asked[1].emit("response", "on")
+    _pump(lambda: snapshots.status().in_pieces)
+    _pump(lambda: page.pieces_row.get_active())
+    page.pieces_row.set_active(False)  # back needs no question
+    _pump(lambda: not snapshots.status().in_pieces)
+    assert len(asked) == 2

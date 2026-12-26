@@ -126,20 +126,36 @@ device uses the item again, or until you say **Not in use any more** on another 
   new snapshots are new files, old ones are deleted. A sync client has nothing to
   merge and nothing to make conflict copies of; a conflict copy it makes anyway is
   ignored.
-- **A big item is stored in pieces, and only what changed is written.** Up to 4 MB, a
-  snapshot is one whole archive. Above that, its files are cut into pieces of 64 kB. The
-  snapshot writes the pieces that no earlier snapshot of the item has, and a list of all
-  its files. A browser profile of 614 MB, once stored, took 2 to 13 MB for each snapshot
+- A snapshot whose data has not fully arrived yet shows as "still arriving" and
+  cannot be restored until it has.
+
+## Send only what changed
+
+By default every snapshot is the whole item, packed. For a big profile or box you can have
+only the changes sent: **Send only what changed** in Preferences, **Snapshots**, or
+
+```bash
+kiwi-proxy snapshot set --only-changes on     # off goes back
+```
+
+**Update Kiwi Proxy to 0.35.0 or later on every device that shares the folder first.** The
+setting is kept in the folder, so it holds for all of them. On a
+device with an older version, Kiwi Fox and Kiwi Custodia then do not start profiles and
+boxes until you update it: they say that the folder was made by a newer version. Nothing is
+lost, and the older version changes nothing in the folder.
+
+- The files of an item bigger than 4 MB are cut into pieces of 64 kB. A snapshot writes the
+  pieces that no earlier snapshot of the item has, and a list of all its files. The first
+  one is as big as before. A browser profile of 614 MB then took 2 to 13 MB for each snapshot
   after that.
 - The data of an older snapshot stays while a newer one needs it, and for 14 days after.
   When most of it is no longer used, or after 100 snapshots in a row, a full copy is written
-  again. A file that is damaged or gone is never built on: the next snapshot writes its
-  pieces again.
-- **Update Kiwi Proxy on every device.** With its first snapshot in pieces, which Kiwi Proxy
-  0.35.0 introduced, the folder becomes format 2. An older version then says that the folder
-  was made by a newer one, and leaves it alone. Snapshots made before stay readable.
-- A snapshot whose data has not fully arrived yet shows as "still arriving" and
-  cannot be restored until it has.
+  again.
+- A file that is damaged or gone is never built on: the next snapshot writes its pieces
+  again. Snapshots that share a damaged file cannot be restored, and say so.
+- When you turn it off, new snapshots are whole again. Once no snapshot in pieces is left,
+  an older Kiwi Proxy can use the folder again.
+- Snapshots made before stay readable either way.
 
 ## Encryption
 

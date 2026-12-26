@@ -44,8 +44,8 @@ from .. import paths
 from . import crypt, pieces
 from .errors import NotReady, SnapshotError
 
-FORMAT = 2  # 1: every snapshot is whole. 2: some are in pieces, which 1 cannot read
-WHOLE = 1  # what a new folder is until its first snapshot in pieces
+FORMAT = 2  # 1: every snapshot is whole. 2: some may be in pieces, which 1 cannot read
+WHOLE = 1  # what a folder is until someone turns pieces on for it
 MARK = "kiwi-snapshots"
 FOLDER_FILE = "folder.json"
 CHECK_FILE = "check.gpg"
@@ -205,6 +205,9 @@ class Folder:
     def __init__(self, path: Path, folder_id: str) -> None:
         self.path = path
         self.id = folder_id
+        self.format = WHOLE
+        # New snapshots are written in pieces. Said in the folder, so for every device.
+        self.in_pieces = False
         self._passphrase: str | None = None
         self._salt: bytes | None = None
         self.unreadable: list[Path] = []
@@ -226,7 +229,40 @@ class Folder:
             raise SnapshotError(
                 f"{path} was made by a newer version (format {info['format']}); update the app"
             )
-        return cls(path, info["id"])
+        folder = cls(path, info["id"])
+        folder.format = int(info.get("format", WHOLE))
+        folder.in_pieces = folder.format >= FORMAT and bool(info.get("pieces"))
+        return folder
+
+    def set_pieces(self, on: bool) -> None:
+        """Write new snapshots in pieces, or whole again. On makes the folder format 2:
+        an app that cannot read pieces then says to update, instead of taking such a
+        snapshot for damaged. Off: format 1 again once no snapshot is in pieces."""
+        self.in_pieces = on
+        self._mark(FORMAT if on else self.format)
+        if not on:
+            self._settle()
+
+    def _mark(self, number: int) -> None:
+        marker = self.path / FOLDER_FILE
+        info = json.loads(marker.read_text())
+        wanted = {k: v for k, v in info.items() if k != "pieces"} | {"format": number}
+        if self.in_pieces:
+            wanted["pieces"] = True
+        self.format = number
+        if wanted == info:
+            return
+        part = self.path / (FOLDER_FILE + ".part")
+        part.write_text(json.dumps(wanted) + "\n")
+        _replace_from_part(part, marker)
+
+    def _settle(self) -> None:
+        if self.in_pieces or self.format < FORMAT or not self.unlocked:
+            return
+        if any((self.path / ITEMS).glob(f"*/*{_LIST}")):
+            return
+        if not any(m.pieces is not None for m in self.metas()) and not self.unreadable:
+            self._mark(WHOLE)
 
     @classmethod
     def create(cls, path: Path, passphrase: str) -> Folder:
@@ -334,11 +370,12 @@ class Folder:
         listing_file = directory / f"{sid}{_LIST}"
         base = _Base(self, kind, item, parent)
         try:
-            written = pieces.write(part, sid, passphrase, fill, base.listing)
+            written = pieces.write(
+                part, sid, passphrase, fill, base.listing if self.in_pieces else None
+            )
             size, sha = _digest(part) if written.pack else (0, "")
             described = None
             if written.listing is not None:
-                self._allow_pieces()
                 lpart = directory / f"{sid}{_LIST}.part"
                 pieces.write_listing(lpart, passphrase, written.listing)
                 described = {
@@ -383,17 +420,6 @@ class Folder:
         _replace_from_part(mpart, directory / f"{sid}{_META}")
         self._cache_put(meta)
         return meta
-
-    def _allow_pieces(self) -> None:
-        """The folder's first snapshot in pieces: from now on an app that cannot read
-        them says so, instead of taking one for damaged."""
-        marker = self.path / FOLDER_FILE
-        info = json.loads(marker.read_text())
-        if int(info.get("format", 0)) >= FORMAT:
-            return
-        part = self.path / (FOLDER_FILE + ".part")
-        part.write_text(json.dumps(info | {"format": FORMAT}) + "\n")
-        _replace_from_part(part, marker)
 
     # ------------------------------------------------------------------ read
     def _cache_get(self, sid: str) -> Meta | None:
@@ -576,6 +602,7 @@ class Folder:
         for meta in old:
             self.remove(meta)
         self._drop_loose(kind, item)
+        self._settle()
         return old
 
     def forget(self, kind: str, item: str) -> int:

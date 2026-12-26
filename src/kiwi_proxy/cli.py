@@ -1349,6 +1349,7 @@ def cmd_snapshot(a: argparse.Namespace) -> int:
         _p(f"state      {'unlocked' if st.unlocked else 'locked — kiwi-proxy snapshot unlock'}")
         _p(f"automatic  {'on' if s.automatic else 'off'}   keep {s.keep} per item")
         _p(f"ask first  {'yes' if s.ask_older else 'no'} before using an older copy")
+        _p(f"sends      {'only what changed' if st.in_pieces else 'every snapshot whole'}")
         if st.missing_tools:
             _p(f"missing    {', '.join(st.missing_tools)}")
         return 0
@@ -1375,6 +1376,10 @@ def cmd_snapshot(a: argparse.Namespace) -> int:
             s.ask_older = a.ask_older == "on"
         if a.device:
             s.device_name = a.device
+        if a.only_changes is not None:
+            snapshots.set_pieces(a.only_changes == "on")
+            if a.only_changes == "on":
+                _p("every device that shares the folder needs kiwi-proxy 0.35 or later now")
         snapshots.save_settings(s)
         _p(
             f"saved: keep {s.keep}, automatic {'on' if s.automatic else 'off'}, device {s.device_name}"
@@ -1508,6 +1513,12 @@ def _snapshot_parser(sub) -> None:
         "--ask-older", choices=("on", "off"), help="warn before using a copy the folder has newer"
     )
     se.add_argument("--device", help="what this device is called in snapshots")
+    se.add_argument(
+        "--only-changes",
+        choices=("on", "off"),
+        help="new snapshots send only what changed; for every device that shares the folder "
+        "(each needs kiwi-proxy 0.35)",
+    )
     ssub.add_parser("list", help="everything in the snapshot folder, and how it relates to here")
     nw = ssub.add_parser("now", help="snapshot exits and module settings now")
     nw.add_argument("refs", nargs="*", metavar="REF", help="an exit, or module:NAME; default all")

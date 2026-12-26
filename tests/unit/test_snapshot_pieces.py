@@ -96,6 +96,7 @@ def pc(tmp_path, monkeypatch):
         snapshots.setup(tmp_path / "shared", PASS, device_name=name)
 
     become("lime")
+    snapshots.set_pieces(True)
     return become
 
 
@@ -132,26 +133,57 @@ def test_nothing_new_writes_no_pack(pc, tmp_path):
     assert tree(bring(again.id, tmp_path / "there", here=True)) == tree(home)
 
 
-def test_a_small_one_stays_whole_and_the_folder_as_it_was(pc, tmp_path):
+def test_a_small_one_stays_whole(pc, tmp_path):
     home = tmp_path / "home"
     home.mkdir()
     (home / "a").write_bytes(noise(200_000, 1))
-    meta = take(home)
-    marker = tmp_path / "shared" / "folder.json"
-    assert (
-        meta.pieces is None and not files("list") and json.loads(marker.read_text())["format"] == 1
-    )
+    assert take(home).pieces is None and not files("list")
     (home / "b").write_bytes(noise(5 * MB, 2))
-    take(home)
-    assert json.loads(marker.read_text())["format"] == 2
-    assert Folder.at(tmp_path / "shared").id == json.loads(marker.read_text())["id"]
+    assert take(home).pieces is not None
+
+
+def test_nothing_changes_until_it_is_turned_on_and_it_can_be_turned_off(tmp_path, monkeypatch):
+    def become(name: str) -> None:
+        device(tmp_path, monkeypatch, name)
+        snapshots.setup(tmp_path / "shared", PASS, device_name=name)
+
+    become("lime")
+    snapshots.save_settings(snapshots.load_settings().model_copy(update={"keep": 1}))
+    marker = tmp_path / "shared" / "folder.json"
+    new = json.loads(marker.read_text())
+    home = a_profile(tmp_path)
+    whole = take(home)
+    assert whole.pieces is None and whole.size > 5 * MB and not snapshots.status().in_pieces
+    assert json.loads(marker.read_text()) == new and new["format"] == 1, "an older app reads it"
+    snapshots.set_pieces(True)
+    assert json.loads(marker.read_text()) == new | {"format": 2, "pieces": True}
+    become("titan")  # one switch for every device
+    assert snapshots.status().in_pieces
+    assert tree(bring(whole.id, tmp_path / "there")) == tree(home), "one made before"
+    become("lime")
+    change(home, 7)
+    first = take(home)
+    assert first.pieces is not None and first.pieces["needs"] == {}
+    snapshots.set_pieces(False)
+    assert json.loads(marker.read_text())["format"] == 2, "one in pieces is still there"
+    assert not snapshots.status().in_pieces
+    change(home, 8)
+    last = take(home)
+    assert last.pieces is None and last.size > 5 * MB
+    assert json.loads(marker.read_text()) == new, "an older app reads the folder again"
+    assert tree(bring(last.id, tmp_path / "back", here=True)) == tree(home)
 
 
 def test_an_app_that_cannot_read_pieces_says_to_update(pc, tmp_path, monkeypatch):
     take(a_profile(tmp_path))
+    assert Folder.at(tmp_path / "shared").format == 2
     monkeypatch.setattr(FOLDER_MODULE, "FORMAT", 1)  # an older Kiwi Proxy
     with pytest.raises(snapshots.SnapshotError, match="newer version"):
         snapshots.folder()
+    # what an app does as it starts a profile must not fail on it, and is not forgotten
+    snapshots.mark_changed(*ITEM)
+    monkeypatch.setattr(FOLDER_MODULE, "FORMAT", 2)
+    assert snapshots.relation(*ITEM, here=True).state == "changed_here"
 
 
 @pytest.mark.parametrize("late", ["list", "first pack", "own pack"])

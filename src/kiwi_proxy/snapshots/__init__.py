@@ -204,12 +204,25 @@ class Status:
     folder_present: bool
     unlocked: bool
     missing_tools: list[str]
+    in_pieces: bool = False  # the folder's snapshots send only what changed
 
 
 def status() -> Status:
     s = load_settings()
-    present = bool(s and Folder.at(Path(s.folder)))
-    return Status(s, present, unlocked() if present else False, missing_tools())
+    found = Folder.at(Path(s.folder)) if s else None
+    return Status(
+        s,
+        found is not None,
+        unlocked() if found else False,
+        missing_tools(),
+        found is not None and found.in_pieces,
+    )
+
+
+def set_pieces(on: bool) -> None:
+    """Whether new snapshots in the folder send only what changed: for every device that
+    shares it, so all of them need kiwi-proxy 0.35 before it is turned on."""
+    folder().set_pieces(on)
 
 
 # ---------------------------------------------------------- per-item state
@@ -284,15 +297,19 @@ def mark_changed(kind: str, item: str) -> None:
     """This device's copy changed (a profile ran, a box was used). No-op when
     snapshots are not set up.
 
-    The folder need not be there (not mounted, not synced yet): which folder it will
-    be is not known then, so the change is noted for every folder this device's copy
+    The folder need not be there (not mounted, not synced yet) or readable (made by a
+    newer version; this must never keep a profile or a box from starting): which folder
+    it will be is not known then, so the change is noted for every folder this device's copy
     was ever compared with. Forgetting it would call the copy unchanged later, and a
     restore would keep nothing of it."""
     s = load_settings()
     if s is None:
         return
     check_item(item)
-    opened = Folder.at(Path(s.folder))
+    try:
+        opened = Folder.at(Path(s.folder))
+    except SnapshotError:
+        opened = None
     if opened is not None:
         folders = [opened.id]
     else:
