@@ -437,8 +437,22 @@ class Folder:
         self, kind: str, item: str, device_id: str
     ) -> list[tuple[str, dt.datetime]]:
         """Other devices that say they are using the item: (device, since)."""
+        return [mark for _path, mark in self._marks_elsewhere(kind, item, device_id)]
+
+    def drop_in_use(
+        self, kind: str, item: str, device_id: str, seen: list[tuple[str, dt.datetime]]
+    ) -> None:
+        """Remove the marks in `seen` that other devices left (one that crashed never
+        does it itself). A mark made since is another use of the item, and stays."""
+        for path, mark in self._marks_elsewhere(kind, item, device_id):
+            if mark in seen:
+                path.unlink(missing_ok=True)
+
+    def _marks_elsewhere(
+        self, kind: str, item: str, device_id: str
+    ) -> list[tuple[Path, tuple[str, dt.datetime]]]:
         directory = self.item_dir(kind, item)
-        out = []
+        out: list[tuple[Path, tuple[str, dt.datetime]]] = []
         if not directory.is_dir():
             return out
         for entry in directory.glob(f"{_INUSE}*.gpg"):
@@ -446,7 +460,8 @@ class Folder:
                 continue
             try:
                 body = json.loads(crypt.decrypt_bytes(entry, self._pass()))
-                out.append((body["device"], dt.datetime.fromisoformat(body["since"])))
+                since = dt.datetime.fromisoformat(body["since"])
+                out.append((entry, (body["device"], since)))
             except (SnapshotError, ValueError, KeyError):
                 continue
         return out

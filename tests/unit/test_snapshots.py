@@ -8,6 +8,7 @@ sets of XDG directories pointing at one folder.
 from __future__ import annotations
 
 import contextlib
+import datetime as dt
 import importlib
 import os
 import shutil
@@ -477,6 +478,45 @@ def test_in_use_markers_name_the_other_device(tmp_path, monkeypatch):
     snapshots.clear_in_use("profile", "p1")
     device(tmp_path, monkeypatch, "titan")
     assert snapshots.in_use_elsewhere("profile", "p1") == []
+
+
+def test_a_mark_a_crash_left_is_cleared_from_another_device(tmp_path, monkeypatch):
+    shared = tmp_path / "shared"
+    now = FOLDER_MODULE._now
+    device(tmp_path, monkeypatch, "lime")
+    snapshots.setup(shared, PASS, device_name="lime")
+    monkeypatch.setattr(FOLDER_MODULE, "_now", lambda: now() - dt.timedelta(days=60, hours=1))
+    snapshots.mark_in_use("profile", "p1")  # and crashed
+    snapshots.mark_in_use("profile", "p2")
+    device(tmp_path, monkeypatch, "titan")
+    snapshots.setup(shared, PASS, device_name="titan")
+    monkeypatch.setattr(FOLDER_MODULE, "_now", now)
+    snapshots.mark_in_use("profile", "p1")
+    seen = snapshots.in_use_elsewhere("profile", "p1")
+    assert snapshots.in_use_text(seen).startswith("lime for 60 days (since ")
+    snapshots.not_in_use("profile", "p1", seen)
+    assert snapshots.in_use_elsewhere("profile", "p1") == []
+    assert snapshots.in_use_elsewhere("profile", "p2"), "another item's mark stays"
+    device(tmp_path, monkeypatch, "lime")
+    snapshots.setup(shared, PASS, device_name="lime")
+    assert [d for d, _ in snapshots.in_use_elsewhere("profile", "p1")] == ["titan"], "ours stays"
+    snapshots.mark_in_use("profile", "p1")  # lime is back and uses it again
+    device(tmp_path, monkeypatch, "titan")
+    snapshots.setup(shared, PASS, device_name="titan")
+    snapshots.not_in_use("profile", "p1", seen)  # a question that was still open
+    assert len(snapshots.in_use_elsewhere("profile", "p1")) == 1, "a newer mark is not the old one"
+
+
+def test_an_age_reads_like_a_person():
+    now = dt.datetime(2026, 12, 26, 12, 0, tzinfo=dt.UTC)
+    ages = {
+        dt.timedelta(seconds=-90): "1 minute",  # the other device's clock is ahead
+        dt.timedelta(minutes=5): "5 minutes",
+        dt.timedelta(minutes=61): "1 hour",
+        dt.timedelta(hours=47): "47 hours",
+        dt.timedelta(days=60, hours=3): "60 days",
+    }
+    assert {k: snapshots.age_text(now - k, now) for k in ages} == ages
 
 
 def test_when_text_reads_like_a_person():

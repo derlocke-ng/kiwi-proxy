@@ -114,6 +114,9 @@ kiwi-snapshots/
   items/<key>/inuse-<device>.gpg   "in use on lime" (profiles and boxes)
 ```
 
+An `inuse-` file goes when that device closes the item. After a crash it stays until the
+device uses the item again, or until you say **Not in use any more** on another one.
+
 - Nothing in a name says what it is. `<key>` is derived from the item under a
   secret that only `check.gpg` holds; `<id>` is random. Kinds, names, devices and
   times are inside the encrypted files.
@@ -168,7 +171,7 @@ kiwi-proxy snapshot forget EXIT | module:NAME --yes   delete its snapshots from 
 
 `kiwi_proxy.snapshots` is the library: `take(kind, item, name, fill)`,
 `relation(kind, item, here=…)`, `restore(kind, item, id, apply, here=…,
-keep_current=…, keep_always=…)`, `mark_changed`, `mark_in_use` / `in_use_elsewhere`, and the
+keep_current=…, keep_always=…)`, `mark_changed`, `mark_in_use` / `in_use_elsewhere` / `not_in_use`, and the
 screens in `kiwi_proxy.ui.snapshots` (the Snapshots preferences page, the unlock
 prompt, the history dialog, the "newer copy" prompt). The kinds are `exit`,
 `module`, `profile` and `box`.

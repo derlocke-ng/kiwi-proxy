@@ -598,6 +598,13 @@ def in_use_elsewhere(kind: str, item: str) -> list[tuple[str, dt.datetime]]:
     return folder().in_use_elsewhere(kind, item, s.device_id)
 
 
+def not_in_use(kind: str, item: str, seen: list[tuple[str, dt.datetime]]) -> None:
+    """The user says the other devices in `seen` (from `in_use_elsewhere`) do not use
+    the item any more: one that crashed leaves its mark for good."""
+    s = _settings()
+    folder().drop_in_use(kind, item, s.device_id, seen)
+
+
 # ---------------------------------------------------------------- wording
 def when_text(moment: dt.datetime, now: dt.datetime | None = None) -> str:
     """ "today 14:05", "yesterday 22:10", "8 November 18:40", in local time."""
@@ -612,6 +619,26 @@ def when_text(moment: dt.datetime, now: dt.datetime | None = None) -> str:
     if local.year != today.year:
         day += f" {local.year}"
     return f"{day} {clock}"
+
+
+def age_text(moment: dt.datetime, now: dt.datetime | None = None) -> str:
+    """How long ago, roughly: "5 minutes", "3 hours", "60 days"."""
+    seconds = ((now or dt.datetime.now(dt.UTC)) - moment).total_seconds()
+    minutes = max(1, int(seconds // 60))  # another device's clock may be ahead
+    if minutes >= 48 * 60:
+        count, unit = minutes // (24 * 60), "day"
+    elif minutes >= 60:
+        count, unit = minutes // 60, "hour"
+    else:
+        count, unit = minutes, "minute"
+    return f"{count} {unit}{'s' if count != 1 else ''}"
+
+
+def in_use_text(marks: list[tuple[str, dt.datetime]], now: dt.datetime | None = None) -> str:
+    """ "lime for 60 days (since 27 October 18:40)", for every mark."""
+    return " and ".join(
+        f"{device} for {age_text(since, now)} (since {when_text(since)})" for device, since in marks
+    )
 
 
 def size_text(size: int) -> str:

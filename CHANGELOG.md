@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- **Snapshots: a stale "in use" mark can be cleared from another device.** A computer that
+  crashed left its mark for good. Kiwi Fox and Kiwi Custodia now say how old the mark is and
+  offer "Not in use any more". The library has `not_in_use`, `in_use_text` and `age_text`.
+
 ## 0.33.4
 
 - Two apps or commands that build the gateway image at the same moment no longer both build it:
