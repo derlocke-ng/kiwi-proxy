@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.34.0
 
 - **Snapshots: a stale "in use" mark can be cleared from another device.** A computer that
   crashed left its mark for good. Kiwi Fox and Kiwi Custodia now say how old the mark is and
