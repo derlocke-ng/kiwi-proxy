@@ -176,12 +176,16 @@ kiwi-proxy snapshot forget-device laptop --yes
 
 - The newest copy of anything stays, and the command names it. Restore that item on a device
   you still have, use it once, and then remove the old device again.
-- If the device was not gone after all, nothing is lost: it finds its data missing and sends
-  all of it once more.
+- If the device was not gone after all, its profiles and boxes are untouched: it finds its data
+  missing in the folder and sends all of it once more. Snapshots it made meanwhile without a
+  connection may be incomplete until then.
+- Remove a device when the sync is up to date. While a newer copy has not fully arrived, its
+  snapshots of that item stay.
 - **A computer you installed again is a new device**, also when it has the same name. The old
   one stays in the list with its last date until you remove it.
 - If two computers run with one identity, for example after you cloned a disk, the second one
-  to notice becomes a device of its own, by itself.
+  to notice becomes a device of its own, by itself. It notices once the folder is synced: let
+  both sync before you go on working on them.
 
 ## Encryption
 

@@ -327,7 +327,7 @@ class SnapshotsPage(Adw.PreferencesPage):
                 self.lock_button.set_tooltip_text(None)
         finally:
             self._syncing = False
-        if st.unlocked and st.in_pieces:
+        if st.unlocked and st.has_pieces:
             worker.run(snapshots.devices, self._show_devices, lambda _exc: None)
         else:
             self._show_devices([])
@@ -340,10 +340,12 @@ class SnapshotsPage(Adw.PreferencesPage):
         s = snapshots.load_settings()
         me = s.device_id if s else ""
         self._device_rows = []
+        names = [d.name for d in found]
         for device in found:
+            twice = f" · id {device.id[:8]}" if names.count(device.name) > 1 else ""
             row = _row(
                 device.name + (" (this device)" if device.id == me else ""),
-                f"last {snapshots.when_text(device.last)} · {snapshots.size_text(device.size)}",
+                f"last {snapshots.when_text(device.last)} · {snapshots.size_text(device.size)}{twice}",
             )
             if device.id != me:
                 button = _button("Remove…")

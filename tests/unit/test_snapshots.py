@@ -8,8 +8,10 @@ sets of XDG directories pointing at one folder.
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import datetime as dt
 import importlib
+import json
 import os
 import shutil
 import subprocess
@@ -552,6 +554,28 @@ def test_a_mark_a_crash_left_is_cleared_from_another_device(tmp_path, monkeypatc
     snapshots.setup(shared, PASS, device_name="titan")
     snapshots.not_in_use("profile", "p1", seen)  # a question that was still open
     assert len(snapshots.in_use_elsewhere("profile", "p1")) == 1, "a newer mark is not the old one"
+
+
+def test_a_short_id_must_mean_one_snapshot(tmp_path, monkeypatch):
+    device(tmp_path, monkeypatch, "lime")
+    snapshots.setup(tmp_path / "shared", PASS)
+    one = snapshots.take("exit", "e", "x", text_fill("x"))
+    many = [dataclasses.replace(one, id=f"ab{i}" + "0" * 13) for i in range(3)]
+    assert snapshots.find(many, "ab1").id == many[1].id == snapshots.find(many, many[1].id).id
+    with pytest.raises(snapshots.SnapshotError, match="3 snapshots begin"):
+        snapshots.find(many, "ab")
+    for none in ("", "cd"):
+        with pytest.raises(snapshots.SnapshotError, match="no snapshot"):
+            snapshots.find(many, none)
+
+
+def test_a_folder_id_is_never_a_path(tmp_path, monkeypatch):
+    device(tmp_path, monkeypatch, "lime")
+    snapshots.setup(tmp_path / "shared", PASS)
+    marker = tmp_path / "shared" / "folder.json"
+    marker.write_text(json.dumps(json.loads(marker.read_text()) | {"id": "../../.."}))
+    with pytest.raises(snapshots.SnapshotError, match="not a kiwi snapshot folder"):
+        Folder.at(tmp_path / "shared")
 
 
 def test_an_age_reads_like_a_person():

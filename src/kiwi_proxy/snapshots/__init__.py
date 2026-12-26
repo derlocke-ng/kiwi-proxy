@@ -212,6 +212,7 @@ class Status:
     missing_tools: list[str]
     in_pieces: bool = False  # the folder's snapshots send only what changed
     problem: str = ""  # why a folder that is there cannot be used
+    has_pieces: bool = False  # or may have, also when it is off again
 
 
 def status() -> Status:
@@ -224,6 +225,7 @@ def status() -> Status:
         missing_tools(),
         found is not None and found.in_pieces,
         problem,
+        found is not None and found.format >= 2,
     )
 
 
@@ -456,6 +458,16 @@ def auto(
 
 
 # --------------------------------------------------------------- reading
+def find(metas: list[Meta], sid: str) -> Meta:
+    """The snapshot whose id is `sid` or begins with it; refused when several do."""
+    found = [m for m in metas if m.id == sid] or [m for m in metas if sid and m.id.startswith(sid)]
+    if not found:
+        raise SnapshotError(f"no snapshot {sid} of this item in the folder")
+    if len(found) > 1:
+        raise SnapshotError(f"{len(found)} snapshots begin with {sid}: give more of the id")
+    return found[0]
+
+
 def history(kind: str, item: str) -> list[Meta]:
     return folder().metas(kind, item)
 
@@ -612,9 +624,7 @@ def restore(
     s = _settings()
     opened = folder()
     metas = opened.metas(kind, item)
-    meta = next((m for m in metas if m.id == sid or m.id.startswith(sid)), None)
-    if meta is None:
-        raise SnapshotError(f"no snapshot {sid} of this item in the folder")
+    meta = find(metas, sid)
     if not opened.ready(meta):
         raise NotReady(
             f"the snapshot of {meta.name} from {meta.device} has not fully arrived yet; "

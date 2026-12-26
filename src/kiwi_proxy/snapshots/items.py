@@ -65,7 +65,7 @@ def _here() -> str:
     from . import load_settings
 
     s = load_settings()
-    return s.device_name if s else ""
+    return s.device_id if s else ""  # not its name: two can have the same
 
 
 def restore_exit(item: str, sid: str) -> Exit:
@@ -91,7 +91,7 @@ def restore_exit(item: str, sid: str) -> Exit:
         # another device, by a restore: it waits for the owner to confirm it
         # there (kiwi-proxy set NAME --expose … --expose-open).
         held_back = None
-        if restored.expose and exits.open_expose(restored.expose) and meta.device != _here():
+        if restored.expose and exits.open_expose(restored.expose) and meta.device_id != _here():
             held_back, restored.expose = restored.expose, None
         changes = {k: (passwords.get(k) or None) for k in secrets.KINDS}
         if held_back is not None:

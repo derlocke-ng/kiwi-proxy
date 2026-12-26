@@ -81,6 +81,9 @@ def heads(metas: list[Meta]) -> list[Meta]:
 _ITEM = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}")
 
 
+_ID = re.compile(r"[A-Za-z0-9-]{1,64}")  # a folder's or a device's: part of file names
+
+
 def valid_item(item: str) -> bool:
     """One name, without a path: what an item's id has to be."""
     return isinstance(item, str) and _ITEM.fullmatch(item) is not None
@@ -300,7 +303,7 @@ class Folder:
             info = json.loads(marker.read_text())
         except (OSError, ValueError) as exc:
             raise SnapshotError(f"{marker} is not readable: {exc}") from exc
-        if info.get("kind") != MARK or not isinstance(info.get("id"), str):
+        if info.get("kind") != MARK or not _ID.fullmatch(str(info.get("id") or "")):
             raise SnapshotError(f"{path} holds a folder.json that is not a kiwi snapshot folder's")
         if int(info.get("format", 0)) > FORMAT:
             raise SnapshotError(
@@ -582,8 +585,11 @@ class Folder:
                 self.unreadable.append(entry)  # a file moved to where it does not belong
                 return None
             if not valid_item(meta.item) or not all(
-                _SID.match(p) for p in (meta.pieces or {"needs": ()})["needs"]
+                map(_ID.fullmatch, (meta.kind, meta.device_id))
             ):
+                self.unreadable.append(entry)
+                return None
+            if not all(_SID.match(p) for p in (meta.pieces or {"needs": ()})["needs"]):
                 self.unreadable.append(entry)  # no app of ours wrote that
                 return None
             self._cache_put(meta)
@@ -769,16 +775,23 @@ class Folder:
     def forget_device(self, kind: str, item: str, device_id: str) -> list[Meta]:
         """Delete what a device wrote of an item, for one that is gone for good. Its
         snapshots that are the newest of their line stay, with all they need, and are
-        returned: nobody else has that copy. Were the device to come back, it would find its
-        packs gone and write all of it again."""
+        returned: nobody else has that copy. All of it stays when a snapshot cannot be read or
+        a newer copy is not complete here (yet). Were the device to come back, it would find
+        its packs gone and write all of it again."""
+        before = len(self.unreadable)
         metas = self.metas(kind, item)
         theirs = [m for m in metas if m.device_id == device_id]
         newest = {m.id for m in heads(metas)}
+        if len(self.unreadable) > before or not all(
+            self.ready(m) for m in heads(metas) if m.device_id != device_id
+        ):
+            return theirs
         stay = [m for m in theirs if m.id in newest]
         going = [m for m in theirs if m.id not in newest]
         gone = {m.id for m in going}
-        needed = {
-            p for m in metas if m.pieces is not None and m.id not in gone for p in m.pieces["needs"]
+        left = [m for m in metas if m.id not in gone]
+        needed = {m.id for m in left} | {
+            p for m in left if m.pieces is not None for p in m.pieces["needs"]
         }
         directory = self.item_dir(kind, item)
         for meta in going:

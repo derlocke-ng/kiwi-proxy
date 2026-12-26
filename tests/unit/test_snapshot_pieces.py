@@ -432,6 +432,37 @@ def test_a_device_that_is_gone_can_be_removed_and_loses_nothing_if_it_was_not(pc
     assert back.size > 5 * MB and back.pieces["needs"] == {} and snapshots.folder().ready(back)
 
 
+def test_what_stays_of_a_removed_device_stays_whole(pc, tmp_path):
+    """The snapshot that stays is what an undo copy of the same device was built on."""
+    home = a_profile(tmp_path)
+    only = take(home)
+    change(home, 4)
+    undo = take(home, aside=True)
+    assert set(undo.pieces["needs"]) == {only.id}
+    lime = my_id()
+    pc("titan")
+    assert [m.id for m in snapshots.forget_device(lime)] == [only.id]
+    assert snapshots.folder().ready(only)
+    bring(only.id, tmp_path / "there")
+
+
+@pytest.mark.parametrize("why", ["incomplete", "unreadable"])
+def test_nothing_is_removed_on_a_guess(pc, tmp_path, why):
+    home = a_profile(tmp_path)
+    old = take(home)
+    lime = my_id()
+    pc("titan")
+    there = bring(old.id, tmp_path / "there")
+    change(there, 5)
+    newer = take(there)
+    if why == "incomplete":
+        pack_of(newer).rename(tmp_path / "late")
+    else:
+        (pack_of(newer).parent / f"{'ab' * 8}.meta.gpg").write_bytes(b"?")
+    assert [m.id for m in snapshots.forget_device(lime)] == [old.id]
+    assert snapshots.folder().ready(old)
+
+
 def test_a_reinstalled_device_is_a_new_one_whatever_its_name(tmp_path, monkeypatch):
     def become(disk: str) -> None:  # another disk, the same name
         device(tmp_path, monkeypatch, disk)

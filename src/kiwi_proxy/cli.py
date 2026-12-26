@@ -1397,7 +1397,10 @@ def cmd_snapshot(a: argparse.Namespace) -> int:
             )
         return 0
     if cmd == "forget-device":
-        found = [d for d in snapshots.devices() if d.name == a.ref or d.id.startswith(a.ref)]
+        all_ = snapshots.devices()
+        found = [d for d in all_ if d.name == a.ref] or [
+            d for d in all_ if len(a.ref) >= 8 and d.id.startswith(a.ref)
+        ]
         if len(found) != 1:
             return _fail(
                 f"{len(found) or 'no'} devices match {a.ref!r}: kiwi-proxy snapshot devices"
@@ -1405,7 +1408,8 @@ def cmd_snapshot(a: argparse.Namespace) -> int:
         d = found[0]
         if not a.yes:
             return _fail(
-                f"this deletes what {d.name} wrote ({snapshots.size_text(d.size)}), for a device "
+                f"this deletes what {d.name} wrote ({snapshots.size_text(d.size)}, last "
+                f"{snapshots.when_text(d.last)}), for a device "
                 "that is gone for good; add --yes"
             )
         for meta in (stay := snapshots.forget_device(d.id)):

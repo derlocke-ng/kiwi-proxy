@@ -18,6 +18,9 @@
   devices still said that both had changed, and offered the copy you had just replaced. Now
   your choice counts, and the other device learns it with the next snapshot. The replaced copy
   stays in the history.
+- Restoring by a short snapshot id that several snapshots share is refused; it took the newest.
+- A restored exit's open port waits for your confirmation on every other device, also on one with
+  the same name.
 - A snapshot folder made by a newer version no longer keeps a profile or a box from starting.
 - Choosing a snapshot folder that has not fully arrived yet says so, not "is not empty".
 - A snapshot file that was damaged or deleted is noticed: the next snapshot writes its data
