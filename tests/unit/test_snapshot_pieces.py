@@ -239,6 +239,15 @@ def test_a_pack_lost_to_another_device_is_written_again(pc, tmp_path):
     assert tree(bring(third.id, tmp_path / "there")) == tree(home)
 
 
+def test_a_folder_that_is_still_arriving_is_not_taken_for_a_strange_one(pc, tmp_path):
+    take(a_profile(tmp_path))
+    marker = tmp_path / "shared" / "folder.json"
+    marker.rename(tmp_path / "away")
+    with pytest.raises(snapshots.NotReady, match="not fully arrived"):
+        snapshots.setup(tmp_path / "shared", PASS, device_name="titan")
+    assert not marker.exists(), "and no new folder is made of it"
+
+
 def test_both_devices_change_it_and_either_copy_can_be_had(pc, tmp_path):
     home = a_profile(tmp_path)
     first = take(home)

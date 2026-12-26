@@ -233,6 +233,11 @@ class Folder:
         """Make `path` a new snapshot folder, encrypted with `passphrase`."""
         if (path / FOLDER_FILE).exists():
             raise SnapshotError(f"{path} is a snapshot folder already")
+        if (path / CHECK_FILE).exists() or (path / ITEMS).exists():
+            raise NotReady(
+                f"{path} is a snapshot folder that has not fully arrived yet "
+                f"({FOLDER_FILE} is missing); wait for the sync to finish"
+            )
         if path.exists() and any(p for p in path.iterdir() if not p.name.startswith(".")):
             raise SnapshotError(f"{path} is not empty; choose an empty or a new folder")
         path.mkdir(parents=True, exist_ok=True)

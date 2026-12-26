@@ -10,6 +10,7 @@
 - **Update Kiwi Proxy on every device that shares the folder.** With the first snapshot in
   pieces, the folder's format becomes 2; an older Kiwi Proxy says so and leaves the folder
   alone. Snapshots made before stay readable.
+- Choosing a snapshot folder that has not fully arrived yet says so, not "is not empty".
 - A snapshot file that was damaged or deleted is noticed: the next snapshot writes its data
   again.
 - What a restore cut off by a power failure left unpacked on the disk is deleted at the next
