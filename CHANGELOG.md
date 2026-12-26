@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- **Snapshots can send only what changed.** Turn it on in Preferences, Snapshots, or with
+- **Snapshots can send only what changed.** This is new and off; you can wait with it. Turn it on in Preferences, Snapshots, or with
   `kiwi-proxy snapshot set --only-changes on`. A big item, such as a browser profile or a box,
   is then stored in pieces, and a snapshot writes only the pieces that are new. A LibreWolf
   profile of 614 MB sent 586 MB at every close; each device now sends all of it once, then 2 to

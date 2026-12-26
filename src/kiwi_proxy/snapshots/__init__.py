@@ -384,7 +384,8 @@ def take(
     item to the number to keep. `aside` keeps it without making it the copy's new
     base (the copy is about to be replaced by a restore), and prunes nothing: the
     restore does that when it is done. `supersede` lists
-    snapshots from other devices this copy wins over (the user chose it)."""
+    snapshots from other devices this copy wins over (the user chose it). `fill` may be
+    called twice: when a file of the snapshot is deleted while it is written."""
     if kind not in KINDS:
         raise SnapshotError(f"unknown kind {kind!r}")
     check_item(item)
@@ -401,7 +402,9 @@ def take(
         # the other devices see a newer copy instead of two lines.
         for other in supersede or ():
             line += [other.id, *other.ancestors]
-        ancestors = list(dict.fromkeys(a for a in line if a))[:ANCESTORS]
+        here = {m.id for m in opened.metas(kind, item)}
+        ancestors = sorted(dict.fromkeys(a for a in line if a), key=lambda a: a not in here)
+        ancestors = ancestors[:ANCESTORS]
         meta = opened.write(
             kind=kind,
             item=item,

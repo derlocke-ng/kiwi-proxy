@@ -132,6 +132,8 @@ device uses the item again, or until you say **Not in use any more** on another 
 
 ## Send only what changed
 
+**This is new in Kiwi Proxy 0.35.0, and off until you turn it on.** You can wait with it.
+
 By default every snapshot is the whole item, packed. For a big profile or box you can have
 only the changes sent: **Send only what changed** in Preferences, **Snapshots**, or
 

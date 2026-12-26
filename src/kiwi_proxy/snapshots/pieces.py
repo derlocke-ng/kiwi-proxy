@@ -232,6 +232,9 @@ def extract(
 ) -> None:
     """Put the snapshot `listing` describes together in `dest`. Its packs are unpacked
     into `scratch` first; every piece is checked before it is used."""
+    for entry in listing.files:
+        if sum(listing.where[h][2] for h in entry["pieces"]) != entry["size"]:
+            raise SnapshotError(f"the pieces of {entry['name']} are not all of it")
     opened: dict[str, BinaryIO] = {}
     try:
         for pack in listing.packs:
@@ -247,8 +250,6 @@ def extract(
                 raise SnapshotError("a pack is not as long as the list says")
 
         def pieces(entry: dict) -> Iterator[bytes]:
-            if sum(listing.where[h][2] for h in entry["pieces"]) != entry["size"]:
-                raise SnapshotError(f"the pieces of {entry['name']} are not all of it")
             for h in entry["pieces"]:
                 pack, offset, length = listing.where[h]
                 if opened[pack].tell() != offset:  # a seek throws away what was read ahead

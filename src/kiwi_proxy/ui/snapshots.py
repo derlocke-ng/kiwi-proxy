@@ -357,8 +357,9 @@ class SnapshotsPage(Adw.PreferencesPage):
     def _on_remove_device(self, _button: Gtk.Button, device: snapshots.Device) -> None:
         dialog = Adw.AlertDialog(
             heading=f"Remove {device.name}?",
-            body=f"Its snapshots are deleted from the folder, {snapshots.size_text(device.size)}. "
-            "The newest copy of anything stays. Do this for a device you no longer have.",
+            body=f"{device.name} last sent a snapshot {snapshots.when_text(device.last)}. What "
+            f"it sent, {snapshots.size_text(device.size)}, is deleted from the folder; the newest "
+            "copy of anything stays. Do this for a device you no longer have.",
         )
         dialog.add_response("cancel", "Cancel")
         dialog.add_response("remove", "Remove")
@@ -425,7 +426,7 @@ class SnapshotsPage(Adw.PreferencesPage):
             heading="Are all your devices updated?",
             body="Every device that shares this folder needs Kiwi Proxy 0.35 or later. One "
             "that is older does not start its profiles and boxes any more until you update "
-            "it. Nothing is lost.",
+            "it.\n\nThis is new. You can wait with it, and turn it off again.",
         )
         dialog.add_response("cancel", "Cancel")
         dialog.add_response("on", "Turn On")

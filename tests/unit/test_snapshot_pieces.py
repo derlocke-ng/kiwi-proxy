@@ -485,6 +485,90 @@ def test_two_devices_with_one_identity_part(tmp_path, monkeypatch, how):
         assert snapshots.folder().ready(theirs)
 
 
+def test_a_folder_that_comes_back_bit_by_bit_loses_nothing(pc, tmp_path):
+    """The sync folder was made again: the packs arrive before the snapshots that need them."""
+    keep(1)
+    home = a_profile(tmp_path)
+    first = take(home)
+    change(home, 1)
+    second = take(home)
+    assert set(second.pieces["needs"]) == {first.id}, "the first snapshot itself is pruned"
+    d, away = snapshots.folder().item_dir(*ITEM), tmp_path / "away"
+    away.mkdir()
+    for f in [*d.glob("*.meta.gpg"), *d.glob("*.list.gpg")]:
+        f.rename(away / f.name)
+    (home / "places.sqlite").write_bytes(noise(5 * MB, 40))
+    third = take(home)  # writes, and cleans up
+    assert third.id != second.id
+    for f in away.iterdir():
+        f.rename(d / f.name)
+    assert snapshots.folder().ready(second), "all it needs is still there"
+    # it is this device's to delete as before, once it is seen again
+    take(home)
+    take(home)
+    assert not pack_of(second).exists() or second.id in take(home).pieces["needs"]
+
+
+def test_what_was_forgotten_elsewhere_is_not_waited_for(pc, tmp_path):
+    home = a_profile(tmp_path)
+    take(home)
+    pc("titan")
+    snapshots.forget(*ITEM)
+    pc("lime")
+    new = take(home)
+    assert new.pieces["needs"] == {}
+    own = FOLDER_MODULE._Own.load(snapshots.folder(), *ITEM)
+    assert set(own.snaps) == {new.id} == set(own.files)
+
+
+@pytest.mark.parametrize("what", ["the snapshot", "damaged"])
+def test_what_happens_right_after_it_was_written_counts_too(pc, tmp_path, monkeypatch, what):
+    home = a_profile(tmp_path)
+    first = take(home)
+    change(home, 7)
+    real, done = Folder._write, []
+
+    def then(self, *args):
+        meta = real(self, *args)
+        if not done:
+            done.append(meta)
+            if what == "damaged":  # as long as before
+                pack_of(first).write_bytes(bytes(pack_of(first).stat().st_size))
+            else:
+                self.meta_file(meta).unlink()
+        return meta
+
+    monkeypatch.setattr(Folder, "_write", then)
+    second = take(home)
+    assert second.id != done[0].id and not pack_of(done[0]).exists()
+    assert tree(bring(second.id, tmp_path / "there", here=True)) == tree(home)
+
+
+def test_one_that_stays_is_past_however_many_come_after_it(tmp_path, monkeypatch):
+    def become(name: str) -> None:
+        device(tmp_path, monkeypatch, name)
+        snapshots.setup(tmp_path / "shared", PASS, device_name=name)
+
+    become("lime")
+    snapshots.set_pieces(True)
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / "a").write_bytes(noise(5 * MB, 1))
+    first = take(home)
+    become("titan")
+    keep(1)
+    bring(first.id, tmp_path / "there")
+    small = tmp_path / "small"
+    small.mkdir()
+    for i in range(60):  # small ones, for speed
+        (small / "a").write_text(str(i))
+        take(small)
+    rel = snapshots.relation(*ITEM, here=True)
+    assert rel.state == "same" and len(rel.heads) == 1
+    become("lime")
+    assert snapshots.relation(*ITEM, here=False).head.device == "titan"
+
+
 def test_turned_on_while_another_app_is_at_work(pc, tmp_path):
     snapshots.set_pieces(False)
     home = a_profile(tmp_path)
@@ -536,6 +620,8 @@ def test_the_folders_format_follows_what_is_in_it(pc, tmp_path):
     # the sync client let the other device's folder.json win
     marker.write_text(json.dumps(says() | {"format": 1}))
     pc("lime")
+    assert snapshots.history(*ITEM)
+    assert says()["format"] == 2, "said again as soon as somebody looks"
     change(home, 3)
     take(home)
     assert says()["format"] == 2 and snapshots.folder().ready(meta)
@@ -597,6 +683,20 @@ def test_a_list_that_does_not_add_up_is_refused(pc, tmp_path, monkeypatch):
         bring(meta.id, tmp_path / "there", here=True)
 
 
+def test_a_file_said_to_be_empty_but_with_pieces_is_refused(pc, tmp_path, monkeypatch):
+    meta = take(a_profile(tmp_path))
+    real = pieces.read_listing
+
+    def emptied(*args):
+        listing = real(*args)
+        next(f for f in listing.files if f["name"].endswith("places.sqlite"))["size"] = 0
+        return listing
+
+    monkeypatch.setattr(pieces, "read_listing", emptied)
+    with pytest.raises(snapshots.SnapshotError, match="not all of it"):
+        bring(meta.id, tmp_path / "there", here=True)
+
+
 def test_a_write_that_is_cut_off_at_the_end_leaves_nothing(pc, tmp_path, monkeypatch):
     home = a_profile(tmp_path)
     real = FOLDER_MODULE._replace_from_part
@@ -615,8 +715,18 @@ def test_a_write_that_is_cut_off_at_the_end_leaves_nothing(pc, tmp_path, monkeyp
     # the power went between two of the files: what is there without a snapshot goes later
     meta = take(home)
     snapshots.folder().meta_file(meta).unlink()
+    own = FOLDER_MODULE._Own.load(snapshots.folder(), *ITEM)
+    del own.snaps[meta.id]
+    own.save()
     take(home)
-    assert not pack_of(meta).exists() or meta.id in take(home).pieces["needs"]
+    assert not pack_of(meta).exists()
+    # or right after the last one
+    meta = take(home)
+    own = FOLDER_MODULE._Own.load(snapshots.folder(), *ITEM)
+    del own.snaps[meta.id]
+    own.save()
+    snapshots.folder().prune(*ITEM, 5)
+    assert take(home).size == 0, "it is built on all the same"
     assert len(files("list")) == len(files("meta"))
 
 

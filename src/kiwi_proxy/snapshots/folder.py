@@ -150,7 +150,9 @@ class Meta:
         return cls(**{k: v for k, v in d.items() if k in known})
 
 
-ANCESTORS = 50
+# Long: one device's newest snapshot stays while another one goes on, and must be known as
+# past for as long. Those still in the folder come first (`take`), should it ever be full.
+ANCESTORS = 1000
 
 
 def _digest(path: Path) -> tuple[int, str]:
@@ -182,10 +184,12 @@ class _Base:
         self.chain = 0
 
     def listing(self) -> pieces.Listing | None:
+        # by what this device noted, not by its id alone: a copy of it has that too
+        own = _Own.load(self._folder, *self._of).snaps
         metas = [
             m
             for m in self._folder.metas(*self._of)
-            if m.pieces is not None and m.device_id == self._device_id
+            if m.pieces is not None and m.device_id == self._device_id and m.id in own
         ]
         metas.sort(key=_by_its_device, reverse=True)
         directory = self._folder.item_dir(*self._of)
@@ -231,12 +235,15 @@ class Device:
 
 @dataclass
 class _Own:
-    """What this device wrote of an item, kept on this device: how many snapshots, and the
-    ids whose pack or list may still be in the folder."""
+    """What this device wrote of an item, kept on this device: how many snapshots; the ids
+    whose pack or list may still be in the folder; and, of the snapshots in pieces it has not
+    deleted, the packs each needs. One of those that is not in the folder has not arrived
+    (again) yet: that is no reason to delete what it needs."""
 
     file: Path
     seq: int = 0
     files: list[str] = field(default_factory=list)
+    snaps: dict[str, list[str]] = field(default_factory=dict)
 
     @staticmethod
     def root(folder: Folder) -> Path:
@@ -248,14 +255,19 @@ class _Own:
         file = cls.root(folder) / f"{folder.key(kind, item)}.json"
         try:
             d = json.loads(file.read_text())
-            return cls(file, int(d["seq"]), [s for s in d["files"] if _SID.match(s)])
+            return cls(
+                file,
+                int(d["seq"]),
+                [s for s in d["files"] if _SID.match(s)],
+                {s: list(needs) for s, needs in d["snaps"].items() if _SID.match(s)},
+            )
         except (OSError, ValueError, KeyError, TypeError):
             return cls(file)
 
     def save(self) -> None:
         self.file.parent.mkdir(parents=True, exist_ok=True)
         part = self.file.with_name(self.file.name + ".part")
-        part.write_text(json.dumps({"seq": self.seq, "files": self.files}))
+        part.write_text(json.dumps({"seq": self.seq, "files": self.files, "snaps": self.snaps}))
         _replace_from_part(part, self.file)
 
 
@@ -419,14 +431,17 @@ class Folder:
     # ----------------------------------------------------------------- write
     def write(self, *, kind: str, item: str, device_id: str, fill, **about) -> Meta:
         """Write one snapshot: the archive `fill` makes, then its meta. `about`: the other
-        fields of `Meta`. It is complete in the folder when this returns."""
+        fields of `Meta`. `fill` must be able to do it twice. Every file of it was in the
+        folder and undamaged when this returns."""
         base = _Base(self, kind, item, device_id) if self.in_pieces else None
         for build_on in (base.listing if base else None, lambda: None):
             meta = self._write(kind, item, device_id, fill, base, build_on, about)
-            if self.ready(meta):
+            if self.meta_file(meta).exists() and self._all_intact(meta):
                 return meta
-            # a pack it builds on went meanwhile (a sync client): once more, on its own
+            # a file of it went meanwhile (a sync client): once more, on its own
             self.remove(meta)
+            for kind_ in (_PACK, _LIST):
+                (self.item_dir(kind, item) / f"{meta.id}{kind_}").unlink(missing_ok=True)
             if base is None:
                 break
             base = _Base(self, kind, item, device_id)
@@ -487,10 +502,14 @@ class Folder:
                 _replace_from_part(part[_LIST], final[_LIST])
             _replace_from_part(part[_META], final[_META])  # the last: now it is a snapshot
             if described is not None:
+                own.snaps[sid] = list(described["needs"])
+                own.save()
                 self._settle_after_writing()
         except BaseException:
             for leftover in (final[_META], *part.values(), *final.values()):
                 leftover.unlink(missing_ok=True)
+            if own.snaps.pop(sid, None) is not None:
+                own.save()
             raise
         self._cache_put(meta)
         return meta
@@ -570,9 +589,19 @@ class Folder:
             self._cache_put(meta)
             return meta
 
+        def known_format() -> None:
+            """Another device's folder.json won over the one that said so: an older app must
+            not take this folder for one it can write to."""
+            if self.format < FORMAT and any(m.pieces is not None for m in found):
+                self.format = FORMAT
+                now = Folder.at(self.path)
+                if now is not None and now.format < FORMAT:
+                    now._mark(FORMAT)
+
         if pending:
             with ThreadPoolExecutor(max_workers=min(8, len(pending))) as pool:
                 found += [m for m in pool.map(read, pending) if m is not None]
+        known_format()
         if kind is not None:
             found = [m for m in found if m.kind == kind]
         if item is not None:
@@ -591,6 +620,9 @@ class Folder:
             (directory / f"{p}{_PACK}", *of) for p, of in packs.items()
         ]
 
+    def _all_intact(self, meta: Meta) -> bool:
+        return all(_intact(path, size, sha) for path, size, sha in self._parts(meta))
+
     def ready(self, meta: Meta) -> bool:
         """Its data is here and as large as it should be (a sync client may still be
         bringing it)."""
@@ -608,9 +640,8 @@ class Folder:
                 "wait for the sync to finish"
             )
         damaged = SnapshotError(f"the snapshot of {meta.name} from {meta.device} is damaged")
-        for path, size, sha in self._parts(meta):
-            if not _intact(path, size, sha):
-                raise damaged
+        if not self._all_intact(meta):
+            raise damaged
         if meta.pieces is None:
             crypt.decrypt_tar(self.snap_file(meta), self._pass(), dest)
             return
@@ -631,6 +662,10 @@ class Folder:
         self.meta_file(meta).unlink(missing_ok=True)  # the meta first: no half snapshot
         if meta.pieces is None:
             self.snap_file(meta).unlink(missing_ok=True)
+        else:
+            own = _Own.load(self, meta.kind, meta.item)
+            if own.snaps.pop(meta.id, None) is not None:
+                own.save()
         self._cache_drop(meta.id)
 
     def _clean(self, kind: str, item: str) -> None:
@@ -644,10 +679,22 @@ class Folder:
         metas = self.metas(kind, item)
         if len(self.unreadable) > before:
             return  # a snapshot that cannot be read may need any of them
+        noted = (list(own.files), dict(own.snaps))
+        gone = [
+            sid
+            for sid in own.snaps  # deleted with the whole item, on another device
+            if not any((directory / f"{sid}{kind_}").exists() for kind_ in (_META, _LIST, _PACK))
+        ]
+        for sid in gone:
+            del own.snaps[sid]
+        for m in metas:  # cut off after it was in the folder, before it was noted
+            if m.pieces is not None and m.id in own.files:
+                own.snaps.setdefault(m.id, list(m.pieces["needs"]))
         needed = {p for m in metas if m.pieces is not None for p in m.pieces["needs"]}
+        needed |= {p for needs in own.snaps.values() for p in needs}
         left = []
         for sid in own.files:
-            if (directory / f"{sid}{_META}").exists():
+            if sid in own.snaps or (directory / f"{sid}{_META}").exists():
                 left.append(sid)
                 continue
             (directory / f"{sid}{_LIST}").unlink(missing_ok=True)
@@ -655,7 +702,7 @@ class Folder:
                 left.append(sid)
             else:
                 (directory / f"{sid}{_PACK}").unlink(missing_ok=True)
-        if left != own.files:
+        if (left, own.snaps) != noted:
             own.files = left
             own.save()
 
