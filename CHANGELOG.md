@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.35.1
 
 - "Send only what changed" says exactly what a device with an older version does: it reports an
   error when a profile or a box starts, and takes no snapshots, until it is updated.
