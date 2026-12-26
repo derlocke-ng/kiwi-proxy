@@ -273,6 +273,17 @@ class SnapshotsPage(Adw.PreferencesPage):
         )
         self.crypt.add(self.lock_row)
         self.add(self.crypt)
+
+        self.devices = Adw.PreferencesGroup(title="Devices", visible=False)
+        explain(
+            self.devices,
+            "Each device deletes only the snapshots it sent in pieces itself. Remove one that "
+            "you sold, lost or installed again, to free its space. The newest copy of anything "
+            "stays. If the device is still there after all, it sends everything once more.",
+            app="kiwi-proxy",
+        )
+        self._device_rows: list[Adw.ActionRow] = []
+        self.add(self.devices)
         self.sync()
 
     # ------------------------------------------------------------- state
@@ -294,7 +305,7 @@ class SnapshotsPage(Adw.PreferencesPage):
                 self.device_row.set_text("")
             else:
                 self.folder_row.set_subtitle(
-                    s.folder + ("" if st.folder_present else " — not there yet")
+                    st.problem or s.folder + ("" if st.folder_present else " — not there yet")
                 )
                 self.device_row.set_text(s.device_name)
                 self.automatic_row.set_active(s.automatic)
@@ -316,8 +327,65 @@ class SnapshotsPage(Adw.PreferencesPage):
                 self.lock_button.set_tooltip_text(None)
         finally:
             self._syncing = False
+        if st.unlocked and st.in_pieces:
+            worker.run(snapshots.devices, self._show_devices, lambda _exc: None)
+        else:
+            self._show_devices([])
         if self._on_changed:
             self._on_changed()
+
+    def _show_devices(self, found: list[snapshots.Device]) -> None:
+        for row in self._device_rows:
+            self.devices.remove(row)
+        s = snapshots.load_settings()
+        me = s.device_id if s else ""
+        self._device_rows = []
+        for device in found:
+            row = _row(
+                device.name + (" (this device)" if device.id == me else ""),
+                f"last {snapshots.when_text(device.last)} · {snapshots.size_text(device.size)}",
+            )
+            if device.id != me:
+                button = _button("Remove…")
+                button.connect("clicked", self._on_remove_device, device)
+                row.add_suffix(button)
+            self.devices.add(row)
+            self._device_rows.append(row)
+        # alone, there is nobody to remove
+        self.devices.set_visible(any(d.id != me for d in found))
+
+    def _on_remove_device(self, _button: Gtk.Button, device: snapshots.Device) -> None:
+        dialog = Adw.AlertDialog(
+            heading=f"Remove {device.name}?",
+            body=f"Its snapshots are deleted from the folder, {snapshots.size_text(device.size)}. "
+            "The newest copy of anything stays. Do this for a device you no longer have.",
+        )
+        dialog.add_response("cancel", "Cancel")
+        dialog.add_response("remove", "Remove")
+        dialog.set_response_appearance("remove", Adw.ResponseAppearance.DESTRUCTIVE)
+        dialog.set_close_response("cancel")
+
+        def done(stay: list[snapshots.Meta]) -> None:
+            if stay:
+                names = ", ".join(sorted({m.name for m in stay}))
+                self.devices.set_description(
+                    f"Kept from {device.name}, its copy is the newest: {names}. Restore "
+                    "it here first."
+                )
+            else:
+                self.devices.set_description("")
+            self.sync()
+
+        def on_response(_d, response: str) -> None:
+            if response == "remove":
+                worker.run(
+                    lambda: snapshots.forget_device(device.id),
+                    done,
+                    lambda exc: self.devices.set_description(f"Not removed: {exc}"),
+                )
+
+        dialog.connect("response", on_response)
+        dialog.present(self)
 
     def _save(self, change: Callable[[snapshots.Settings], None]) -> None:
         if self._syncing:

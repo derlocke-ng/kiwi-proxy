@@ -37,11 +37,12 @@ from pydantic import BaseModel, Field
 from .. import __version__, paths
 from . import crypt, keyring
 from .errors import BadPassphrase, Locked, NotReady, NotSetUp, SnapshotError
-from .folder import ANCESTORS, Folder, Meta, valid_item
+from .folder import ANCESTORS, Device, Folder, Meta, valid_item
 from .folder import heads as _line_heads
 
 __all__ = [
     "BadPassphrase",
+    "Device",
     "Folder",
     "Locked",
     "Meta",
@@ -176,12 +177,20 @@ def unlock(passphrase: str, *, remember: bool = True) -> Folder:
     return opened
 
 
+def _look(s: Settings | None) -> tuple[Folder | None, str]:
+    """This device's folder without unlocking it, and what is wrong with it: one made by a
+    newer version is a thing to say, not to fail on."""
+    if s is None:
+        return None, ""
+    try:
+        return Folder.at(Path(s.folder)), ""
+    except SnapshotError as exc:
+        return None, str(exc)
+
+
 def lock() -> None:
     """Forget the passphrase on this device (keyring and this process)."""
-    s = load_settings()
-    if s is None:
-        return
-    opened = Folder.at(Path(s.folder))
+    opened, _problem = _look(load_settings())
     folder_id = opened.id if opened else None
     if folder_id:
         keyring.clear(folder_id)
@@ -191,10 +200,7 @@ def lock() -> None:
 
 def unlocked() -> bool:
     """Set up and the passphrase at hand, without checking it against the folder."""
-    s = load_settings()
-    if s is None:
-        return False
-    opened = Folder.at(Path(s.folder))
+    opened, _problem = _look(load_settings())
     return bool(opened and (_session.get(opened.id) or keyring.lookup(opened.id)))
 
 
@@ -205,17 +211,19 @@ class Status:
     unlocked: bool
     missing_tools: list[str]
     in_pieces: bool = False  # the folder's snapshots send only what changed
+    problem: str = ""  # why a folder that is there cannot be used
 
 
 def status() -> Status:
     s = load_settings()
-    found = Folder.at(Path(s.folder)) if s else None
+    found, problem = _look(s)
     return Status(
         s,
         found is not None,
         unlocked() if found else False,
         missing_tools(),
         found is not None and found.in_pieces,
+        problem,
     )
 
 
@@ -223,6 +231,30 @@ def set_pieces(on: bool) -> None:
     """Whether new snapshots in the folder send only what changed: for every device that
     shares it, so all of them need kiwi-proxy 0.35 before it is turned on."""
     folder().set_pieces(on)
+
+
+# --------------------------------------------------------------- devices
+def devices() -> list[Device]:
+    """Every device that wrote what is in the folder, this one included."""
+    return folder().devices()
+
+
+def forget_device(device_id: str) -> list[Meta]:
+    """Delete the snapshots of a device that is gone for good. What nobody else has a newer
+    copy of stays, and is returned: restore it here first, then it can go too."""
+    if device_id == _settings().device_id:
+        raise SnapshotError("that is this device")
+    opened = folder()
+    mine = next((d for d in opened.devices() if d.id == device_id), None)
+    if mine is None:
+        raise SnapshotError("no such device wrote anything in the folder")
+    stay: list[Meta] = []
+    for kind, item in sorted(mine.items):
+        with _item_lock(kind, item):
+            stay += opened.forget_device(kind, item, device_id)
+    with contextlib.suppress(SnapshotError, OSError):
+        opened._settle()
+    return stay
 
 
 # ---------------------------------------------------------- per-item state
@@ -306,10 +338,7 @@ def mark_changed(kind: str, item: str) -> None:
     if s is None:
         return
     check_item(item)
-    try:
-        opened = Folder.at(Path(s.folder))
-    except SnapshotError:
-        opened = None
+    opened, _problem = _look(s)
     if opened is not None:
         folders = [opened.id]
     else:
@@ -324,8 +353,7 @@ def mark_changed(kind: str, item: str) -> None:
 
 def forget_local(kind: str, item: str) -> None:
     """The item is gone from this device: forget what its copy came from."""
-    s = load_settings()
-    opened = Folder.at(Path(s.folder)) if s else None
+    opened, _problem = _look(load_settings())
     if opened is not None:
         _state_file(opened.id, kind, item).unlink(missing_ok=True)
 
@@ -363,6 +391,10 @@ def take(
     s = _settings()
     opened = folder()
     with _item_lock(kind, item):
+        if opened.in_pieces and opened.is_somebody_else(kind, item, s.device_id):
+            opened.forget_own()
+            s = s.model_copy(update={"device_id": str(uuid.uuid4())})
+            save_settings(s)
         st = _load_state(opened.id, kind, item)
         line = [st.base, *st.ancestors] if st.base else []
         # "Keep this device's": the snapshots it wins over become its ancestors, so

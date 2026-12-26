@@ -1052,3 +1052,31 @@ def test_sending_only_what_changed_asks_first_and_holds_for_the_folder(
     page.pieces_row.set_active(False)  # back needs no question
     _pump(lambda: not snapshots.status().in_pieces)
     assert len(asked) == 2
+
+
+def test_a_device_that_is_gone_is_removed_on_the_page(snapshot_env, tmp_path, monkeypatch):
+    from kiwi_proxy import snapshots
+    from kiwi_proxy.snapshots import items
+    from kiwi_proxy.ui.snapshots import SnapshotsPage
+
+    asked = []
+    monkeypatch.setattr(Adw.AlertDialog, "present", lambda self, _parent: asked.append(self))
+    snapshot_env("lime")
+    snapshots.setup(tmp_path / "shared", PASSPHRASE, device_name="lime")
+    snapshots.set_pieces(True)
+    ex = exits.create("mullvad", Endpoint(host="10.64.0.1", port=1080))
+    items.take_exit(ex)
+    page = SnapshotsPage("x")
+    _pump(lambda: page._device_rows)
+    assert not page.devices.get_visible(), "this device alone"
+    snapshot_env("titan")
+    snapshots.setup(tmp_path / "shared", PASSPHRASE, device_name="titan")
+    items.take_exit(exits.create("other", Endpoint(host="10.64.0.2", port=1080)))
+    page = SnapshotsPage("x")
+    _pump(lambda: page.devices.get_visible())
+    assert [r.get_title() for r in page._device_rows] == ["titan (this device)", "lime"]
+    lime = next(d for d in snapshots.devices() if d.name == "lime")
+    page._on_remove_device(None, lime)
+    asked[0].emit("response", "remove")
+    _pump(lambda: page.devices.get_description())
+    assert "mullvad" in page.devices.get_description(), "nobody else has it"

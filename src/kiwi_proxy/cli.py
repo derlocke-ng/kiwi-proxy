@@ -1350,6 +1350,8 @@ def cmd_snapshot(a: argparse.Namespace) -> int:
         _p(f"automatic  {'on' if s.automatic else 'off'}   keep {s.keep} per item")
         _p(f"ask first  {'yes' if s.ask_older else 'no'} before using an older copy")
         _p(f"sends      {'only what changed' if st.in_pieces else 'every snapshot whole'}")
+        if st.problem:
+            _p(f"problem    {st.problem}")
         if st.missing_tools:
             _p(f"missing    {', '.join(st.missing_tools)}")
         return 0
@@ -1384,6 +1386,33 @@ def cmd_snapshot(a: argparse.Namespace) -> int:
         _p(
             f"saved: keep {s.keep}, automatic {'on' if s.automatic else 'off'}, device {s.device_name}"
         )
+        return 0
+    if cmd == "devices":
+        me = snapshots.load_settings()
+        for d in snapshots.devices():
+            here = "  (this device)" if me and d.id == me.device_id else ""
+            _p(
+                f"{d.id[:8]}  {d.name:14} last {snapshots.when_text(d.last):22} "
+                f"{snapshots.size_text(d.size):>9}{here}"
+            )
+        return 0
+    if cmd == "forget-device":
+        found = [d for d in snapshots.devices() if d.name == a.ref or d.id.startswith(a.ref)]
+        if len(found) != 1:
+            return _fail(
+                f"{len(found) or 'no'} devices match {a.ref!r}: kiwi-proxy snapshot devices"
+            )
+        d = found[0]
+        if not a.yes:
+            return _fail(
+                f"this deletes what {d.name} wrote ({snapshots.size_text(d.size)}), for a device "
+                "that is gone for good; add --yes"
+            )
+        for meta in (stay := snapshots.forget_device(d.id)):
+            _p(f"kept: {meta.kind} {meta.name}, its newest copy is from {d.name}")
+        if stay:
+            _p("restore those here first; they can go after this device's next snapshot of them")
+        _p(f"deleted what {d.name} wrote" + (", but for that" if stay else ""))
         return 0
     if cmd == "list":
         cat = snapshots.catalog()
@@ -1520,6 +1549,10 @@ def _snapshot_parser(sub) -> None:
         "(each needs kiwi-proxy 0.35)",
     )
     ssub.add_parser("list", help="everything in the snapshot folder, and how it relates to here")
+    ssub.add_parser("devices", help="the devices that wrote snapshots, and how much")
+    fd = ssub.add_parser("forget-device", help="delete the snapshots of a device that is gone")
+    fd.add_argument("ref", metavar="DEVICE", help="its name, or the start of its id")
+    fd.add_argument("--yes", action="store_true")
     nw = ssub.add_parser("now", help="snapshot exits and module settings now")
     nw.add_argument("refs", nargs="*", metavar="REF", help="an exit, or module:NAME; default all")
     hi = ssub.add_parser("history", help="the snapshots of one exit (or module:NAME)")

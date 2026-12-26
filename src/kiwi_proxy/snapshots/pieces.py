@@ -251,7 +251,8 @@ def extract(
                 raise SnapshotError(f"the pieces of {entry['name']} are not all of it")
             for h in entry["pieces"]:
                 pack, offset, length = listing.where[h]
-                opened[pack].seek(offset)
+                if opened[pack].tell() != offset:  # a seek throws away what was read ahead
+                    opened[pack].seek(offset)
                 data = opened[pack].read(length)
                 if len(data) != length or hashlib.sha256(data).hexdigest() != h:
                     raise SnapshotError(f"a piece of {entry['name']} is damaged")

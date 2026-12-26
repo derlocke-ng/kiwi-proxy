@@ -119,7 +119,7 @@ kiwi-snapshots/
 An `inuse-` file goes when that device closes the item. After a crash it stays until the
 device uses the item again, or until you say **Not in use any more** on another one.
 
-- Nothing in a name says what it is. `<key>` is derived from the item under a
+- Nothing in a name says what it is, except the random id of a device in `inuse-`. `<key>` is derived from the item under a
   secret that only `check.gpg` holds; `<id>` is random. Kinds, names, devices and
   times are inside the encrypted files.
 - Every file is written under a `.part` name and renamed when complete (Nextcloud
@@ -154,12 +154,32 @@ lost, and the older version changes nothing in the folder.
   holds the full data once for each device that uses the item.
 - The data of an older snapshot stays while a newer one needs it. When most of it is no
   longer used, or after 100 snapshots in a row, a full copy is written again.
-- Each device's newest snapshot in pieces is always kept, beyond "Keep per item".
+- "Keep per item" counts for each device by itself: nobody else deletes its snapshots in
+  pieces.
 - A file that is damaged or gone is never built on: the next snapshot writes its pieces
   again. Snapshots that share a damaged file cannot be restored, and say so.
 - When you turn it off, new snapshots are whole again. Once no snapshot in pieces is left,
   an older Kiwi Proxy can use the folder again.
 - Snapshots made before stay readable either way.
+
+### A device you no longer have
+
+What a device wrote stays until that device deletes it, or until you remove the device:
+**Devices** on the Snapshots page of Preferences, or
+
+```bash
+kiwi-proxy snapshot devices                 # who wrote how much, and when last
+kiwi-proxy snapshot forget-device laptop --yes
+```
+
+- The newest copy of anything stays, and the command names it. Restore that item on a device
+  you still have, use it once, and then remove the old device again.
+- If the device was not gone after all, nothing is lost: it finds its data missing and sends
+  all of it once more.
+- **A computer you installed again is a new device**, also when it has the same name. The old
+  one stays in the list with its last date until you remove it.
+- If two computers run with one identity, for example after you cloned a disk, the second one
+  to notice becomes a device of its own, by itself.
 
 ## Encryption
 

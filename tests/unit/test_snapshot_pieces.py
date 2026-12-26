@@ -8,6 +8,7 @@ import json
 import os
 import random
 import re
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -379,6 +380,132 @@ def test_a_version_before_pieces_takes_no_pack_for_a_snapshot(pc, tmp_path):
     deletes `<id>.snap.gpg` with a snapshot. No pack is called that."""
     take(a_profile(tmp_path))
     assert not files("snap") and files("pack") and files("list")
+
+
+def my_id() -> str:
+    return snapshots.load_settings().device_id
+
+
+def test_each_device_cleans_up_only_what_it_wrote(pc, tmp_path):
+    keep(1)
+    home = a_profile(tmp_path)
+    theirs = [take(home)]
+    change(home, 1)
+    theirs.append(take(home))
+    pc("titan")
+    keep(1)
+    there = bring(theirs[-1].id, tmp_path / "there")
+    for seed in range(4):
+        change(there, 10 + seed)
+        take(there)
+    left = {m.id for m in snapshots.history(*ITEM) if m.device == "lime"}
+    assert left == {theirs[-1].id}, "lime's last one is lime's to delete"
+    assert snapshots.folder().ready(theirs[-1])
+
+
+def test_a_device_that_is_gone_can_be_removed_and_loses_nothing_if_it_was_not(pc, tmp_path):
+    home = a_profile(tmp_path)
+    old = take(home)
+    lime = my_id()
+    with pytest.raises(snapshots.SnapshotError, match="this device"):
+        snapshots.forget_device(lime)
+    snapshots.mark_in_use(*ITEM)
+    pc("titan")
+    listed = {d.name: d for d in snapshots.devices()}
+    assert set(listed) == {"lime"} and listed["lime"].size > 5 * MB
+    # the only copy there is: it stays
+    assert [m.id for m in snapshots.forget_device(lime)] == [old.id]
+    assert snapshots.folder().ready(old) and snapshots.in_use_elsewhere(*ITEM) == []
+    there = bring(old.id, tmp_path / "there")
+    assert [m.id for m in snapshots.forget_device(lime)] == [old.id], "nor before titan has one"
+    change(there, 5)
+    ours = take(there)
+    assert snapshots.forget_device(lime) == []
+    assert [d.name for d in snapshots.devices()] == ["titan"]
+    assert {f.name[:16] for f in files("pack") | files("list") | files("meta")} == {ours.id}
+    assert tree(bring(ours.id, tmp_path / "again", here=True)) == tree(there)
+    # it was not gone after all
+    pc("lime")
+    assert snapshots.relation(*ITEM, here=True).state == "folder_newer"
+    change(home, 6)
+    back = take(home)
+    assert back.size > 5 * MB and back.pieces["needs"] == {} and snapshots.folder().ready(back)
+
+
+def test_a_reinstalled_device_is_a_new_one_whatever_its_name(tmp_path, monkeypatch):
+    def become(disk: str) -> None:  # another disk, the same name
+        device(tmp_path, monkeypatch, disk)
+        snapshots.setup(tmp_path / "shared", PASS, device_name="lime")
+
+    become("before")
+    snapshots.set_pieces(True)
+    home = a_profile(tmp_path)
+    old = take(home)
+    become("after")
+    there = bring(old.id, tmp_path / "there")
+    change(there, 5)
+    new = take(there)
+    assert new.pieces["needs"] == {}
+    both = snapshots.devices()
+    assert [d.name for d in both] == ["lime", "lime"] and both[0].id == my_id() != both[1].id
+    assert snapshots.forget_device(both[1].id) == [] and snapshots.folder().ready(new)
+
+
+@pytest.mark.parametrize("how", ["a cloned disk", "an old backup"])
+def test_two_devices_with_one_identity_part(tmp_path, monkeypatch, how):
+    def become(disk: str) -> None:
+        device(tmp_path, monkeypatch, disk)
+        snapshots.setup(tmp_path / "shared", PASS)
+
+    become("one")
+    snapshots.set_pieces(True)
+    keep(1)
+    home = a_profile(tmp_path)
+    take(home)
+    shutil.copytree(tmp_path / "one", tmp_path / "two")
+    twin = tmp_path / "twin"
+    shutil.copytree(home, twin, symlinks=True)
+    change(home, 1)
+    last = take(home)
+    one = my_id()
+    if how == "an old backup":  # the same device, set back to an earlier day
+        shutil.rmtree(tmp_path / "one")
+    become("two")
+    assert my_id() == one
+    (twin / "places.sqlite").write_bytes(noise(5 * MB, 77))
+    theirs = take(twin)
+    assert my_id() != one and theirs.device_id == my_id() and theirs.pieces["needs"] == {}
+    theirs = take(twin)
+    assert snapshots.folder().ready(last), "what the other one wrote is not touched"
+    if how == "a cloned disk":
+        become("one")
+        change(home, 2)
+        again = take(home)
+        assert my_id() == one and again.size < 200_000
+        assert snapshots.folder().ready(theirs)
+
+
+def test_turned_on_while_another_app_is_at_work(pc, tmp_path):
+    snapshots.set_pieces(False)
+    home = a_profile(tmp_path)
+
+    def fill(tar: tarfile.TarFile) -> None:
+        tar.add(home, arcname="home")
+        snapshots.set_pieces(True)  # in Kiwi Proxy, while Kiwi Fox takes this one
+
+    snapshots.take(*ITEM, "work", fill)
+    assert snapshots.status().in_pieces
+    assert json.loads((tmp_path / "shared" / "folder.json").read_text())["format"] == 2
+
+
+def test_a_folder_of_a_newer_version_is_said_not_failed_on(pc, tmp_path):
+    marker = tmp_path / "shared" / "folder.json"
+    marker.write_text(json.dumps(json.loads(marker.read_text()) | {"format": 9}))
+    st = snapshots.status()
+    assert "update the app" in st.problem and not st.unlocked and not st.in_pieces
+    assert not snapshots.unlocked()
+    snapshots.lock()
+    snapshots.forget_local(*ITEM)
 
 
 def test_the_folders_format_follows_what_is_in_it(pc, tmp_path):

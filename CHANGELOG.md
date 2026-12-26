@@ -11,6 +11,9 @@
   folder becomes format 2 with it. A device with an older version changes nothing in it, but
   does not start its profiles and boxes until it is updated. While it is off nothing changes.
   Snapshots made before stay readable, and it can be turned off again.
+- **Devices** on the Snapshots page lists who wrote what is in the folder, and removes a device
+  you no longer have. Also `kiwi-proxy snapshot devices` and `forget-device`.
+- A folder made by a newer version is named on the Snapshots page, which failed on it before.
 - **A copy you gave up is not offered again.** After you took the other device's copy, both
   devices still said that both had changed, and offered the copy you had just replaced. Now
   your choice counts, and the other device learns it with the next snapshot. The replaced copy

@@ -219,6 +219,17 @@ def _by_its_device(meta: Meta) -> tuple[int, dt.datetime]:
 
 
 @dataclass
+class Device:
+    """One that wrote into the folder. Its name is a label; two can have the same."""
+
+    id: str
+    name: str
+    last: dt.datetime
+    size: int = 0
+    items: set[tuple[str, str]] = field(default_factory=set)
+
+
+@dataclass
 class _Own:
     """What this device wrote of an item, kept on this device: how many snapshots, and the
     ids whose pack or list may still be in the folder."""
@@ -227,10 +238,14 @@ class _Own:
     seq: int = 0
     files: list[str] = field(default_factory=list)
 
+    @staticmethod
+    def root(folder: Folder) -> Path:
+        return paths.data_dir() / "snapshot-own" / folder.id
+
     @classmethod
     def load(cls, folder: Folder, kind: str, item: str) -> _Own:
         # by its key, never its name: that can come from a snapshot somebody else wrote
-        file = paths.data_dir() / "snapshot-own" / folder.id / f"{folder.key(kind, item)}.json"
+        file = cls.root(folder) / f"{folder.key(kind, item)}.json"
         try:
             d = json.loads(file.read_text())
             return cls(file, int(d["seq"]), [s for s in d["files"] if _SID.match(s)])
@@ -310,16 +325,15 @@ class Folder:
     def _settle(self) -> None:
         """The folder's format says what is in it. Back to 1 when pieces are off and none
         is left; to 2 when a device that did not know yet has written one since."""
-        if self.in_pieces or not self.unlocked:
+        now = Folder.at(self.path)  # not what it said when this began: see `set_pieces`
+        if now is None or now.in_pieces or not self.unlocked:
             return
         before = len(self.unreadable)
-        some = any((self.path / ITEMS).glob(f"*/*{_LIST}")) or any(
-            m.pieces is not None for m in self.metas()
-        )
-        if some and self.format < FORMAT:
-            self._mark(FORMAT)
-        elif not some and self.format >= FORMAT and len(self.unreadable) == before:
-            self._mark(WHOLE)
+        some = any(m.pieces is not None for m in self.metas())
+        if some and now.format < FORMAT:
+            now._mark(FORMAT)
+        elif not some and now.format >= FORMAT and len(self.unreadable) == before:
+            now._mark(WHOLE)
 
     @classmethod
     def create(cls, path: Path, passphrase: str) -> Folder:
@@ -548,7 +562,9 @@ class Folder:
             if self.key(meta.kind, meta.item) != directory.name or meta.id != entry.name[:16]:
                 self.unreadable.append(entry)  # a file moved to where it does not belong
                 return None
-            if not valid_item(meta.item):
+            if not valid_item(meta.item) or not all(
+                _SID.match(p) for p in (meta.pieces or {"needs": ()})["needs"]
+            ):
                 self.unreadable.append(entry)  # no app of ours wrote that
                 return None
             self._cache_put(meta)
@@ -644,30 +660,89 @@ class Folder:
             own.save()
 
     def prune(self, kind: str, item: str, keep: int, protect: tuple[str, ...] = ()) -> list[Meta]:
-        """Delete all but `keep` snapshots of an item. These always stay, also when
-        they are more than `keep`: the newest of every line (whatever two devices'
-        clocks say), each device's newest copy kept aside before a restore (the way
-        back, and the only copy of what was there), each device's newest one in pieces
+        """Delete all but `keep` snapshots of an item, of those in pieces only this device's
+        own: so whatever is in the folder in pieces belongs to a device that is known. These
+        always stay, also when they are more than `keep`: the newest of every line (whatever
+        two devices' clocks say), each device's newest copy kept aside before a restore (the
+        way back, and the only copy of what was there), this device's newest one in pieces
         (what its next one builds on), and the ids in `protect`. Then the newest others."""
         metas = self.metas(kind, item)
+        own = set(_Own.load(self, kind, item).files)
+        mine = [m for m in metas if m.pieces is None or m.id in own]
         keepers = {m.id for m in heads(metas)} | set(protect)
         newest: dict[tuple[str, str], Meta] = {}
         for meta in sorted(metas, key=_by_its_device):
             if meta.aside:
                 newest["aside", meta.device_id] = meta
-            if meta.pieces is not None and self.in_pieces:
+            if meta.pieces is not None and meta.id in own and self.in_pieces:
                 newest["pieces", meta.device_id] = meta
         keepers |= {m.id for m in newest.values()}
-        for meta in metas:
+        keepers &= {m.id for m in mine}
+        for meta in mine:
             if len(keepers) >= max(keep, 1):
                 break
             keepers.add(meta.id)
-        old = [m for m in metas if m.id not in keepers]
+        old = [m for m in mine if m.id not in keepers]
         for meta in old:
             self.remove(meta)
         self._clean(kind, item)
         self._settle()
         return old
+
+    # --------------------------------------------------------------- devices
+    def is_somebody_else(self, kind: str, item: str, device_id: str) -> bool:
+        """There is a snapshot in pieces under this device's id that it did not write: the
+        id is in use twice (a cloned disk), or this device forgot what it wrote (restored
+        from a backup). Two devices must never clean up after one another."""
+        own = set(_Own.load(self, kind, item).files)
+        return any(
+            m.pieces is not None and m.device_id == device_id and m.id not in own
+            for m in self.metas(kind, item)
+        )
+
+    def forget_own(self) -> None:
+        """What was written so far is another device's from now on."""
+        shutil.rmtree(_Own.root(self), ignore_errors=True)
+
+    def devices(self) -> list[Device]:
+        """Who wrote what is in the folder, the last one to write first."""
+        found: dict[str, Device] = {}
+        files: dict[str, dict[Path, int]] = {}
+        for meta in self.metas():  # newest first
+            device = found.setdefault(
+                meta.device_id, Device(meta.device_id, meta.device, meta.created)
+            )
+            device.items.add((meta.kind, meta.item))
+            sizes = files.setdefault(meta.device_id, {})
+            sizes |= {path: size for path, size, _sha in self._parts(meta)}
+        for device_id, sizes in files.items():
+            found[device_id].size = sum(sizes.values())
+        return list(found.values())
+
+    def forget_device(self, kind: str, item: str, device_id: str) -> list[Meta]:
+        """Delete what a device wrote of an item, for one that is gone for good. Its
+        snapshots that are the newest of their line stay, with all they need, and are
+        returned: nobody else has that copy. Were the device to come back, it would find its
+        packs gone and write all of it again."""
+        metas = self.metas(kind, item)
+        theirs = [m for m in metas if m.device_id == device_id]
+        newest = {m.id for m in heads(metas)}
+        stay = [m for m in theirs if m.id in newest]
+        going = [m for m in theirs if m.id not in newest]
+        gone = {m.id for m in going}
+        needed = {
+            p for m in metas if m.pieces is not None and m.id not in gone for p in m.pieces["needs"]
+        }
+        directory = self.item_dir(kind, item)
+        for meta in going:
+            self.remove(meta)
+            if meta.pieces is None:
+                continue
+            (directory / f"{meta.id}{_LIST}").unlink(missing_ok=True)
+            for pack in {meta.id, *meta.pieces["needs"]} - needed:
+                (directory / f"{pack}{_PACK}").unlink(missing_ok=True)
+        (directory / f"{_INUSE}{device_id}.gpg").unlink(missing_ok=True)
+        return stay
 
     def forget(self, kind: str, item: str) -> int:
         """Delete every snapshot of an item; returns how many there were."""
