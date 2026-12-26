@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.35.0
 
 - **Snapshots can send only what changed.** This is new and off; you can wait with it. Turn it on in Preferences, Snapshots, or with
   `kiwi-proxy snapshot set --only-changes on`. A big item, such as a browser profile or a box,
