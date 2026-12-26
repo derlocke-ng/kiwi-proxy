@@ -11,6 +11,7 @@ import pytest
 from kiwi_proxy import paths, podman, storage
 
 OLD = time.time() - 3600
+JUST_NOW = 0  # when the test runs, not when this file was read: the whole suite takes minutes
 LAYER = "d6aad1833cb0ef30e107b076dc1ebbecac91591d815b881379bcce44ef3fe33a"
 DAMAGED = (
     f"Damaged layer {LAYER}:\n1 error occurred:\n\t* layer {LAYER}: faccessat "
@@ -20,7 +21,7 @@ DAMAGED = (
 
 class FakePodman:
     def __init__(self, monkeypatch, rows, *, broken=(), check_output=""):
-        self.rows = rows
+        self.rows = [r | {"Created": r["Created"] or time.time()} for r in rows]
         self.broken = set(broken)
         self.check_output = check_output
         self.calls: list[list[str]] = []
@@ -67,7 +68,7 @@ def row(ident, name, state, labels, created=OLD):
 ROWS = [
     row("a1", "kf-gw-1", "exited", {paths.ROLE_LABEL: "gateway"}),
     row("a2", "kf-gw-2", "running", {paths.ROLE_LABEL: "gateway"}),
-    row("a3", "kf-gw-3", "created", {paths.ROLE_LABEL: "gateway"}, created=time.time()),
+    row("a3", "kf-gw-3", "created", {paths.ROLE_LABEL: "gateway"}, created=JUST_NOW),
     row("b1", "kf-br-1", "created", {"app": "kiwi-fox", "kiwi-fox.profile": "x"}),
     row("c1", "kc-box-1", "exited", {"app": "kiwi-custodia", "kiwi-custodia.role": "box"}),
     row("d1", "my-postgres", "exited", {}),
